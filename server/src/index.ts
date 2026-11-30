@@ -8,6 +8,8 @@ import { documentsRouter } from "./routes/documents.js";
 import { chatRouter, conversationsRouter, stats } from "./routes/chat.js";
 import { voiceRouter } from "./routes/voice.js";
 import { getIndex, warmUp } from "./services/vector.js";
+import { importLooseUploads } from "./services/ingest.js";
+import { detectMissingCompanies } from "./services/company.js";
 import { sttProvider, ttsProvider } from "./voice/index.js";
 
 const app = express();
@@ -67,5 +69,7 @@ app.listen(config.port, () => {
     getIndex()
       .then(() => console.log(`[pinecone] index "${config.pineconeIndex}" ready`))
       .then(warmUp)
+      .then(detectMissingCompanies)
+      .then(importLooseUploads)
       .catch((e) => console.error("[pinecone]", e.message));
 });

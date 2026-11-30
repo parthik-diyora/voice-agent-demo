@@ -57,11 +57,11 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <div className="mt-auto rounded-xl border border-slate-200 bg-slate-50/60 p-3">
         <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Knowledge source</p>
         {processing ? (
-          <p className="mt-1 truncate text-xs text-amber-700">Indexing {processing.name}… {processing.progress}%</p>
+          <p className="mt-1 truncate text-xs text-amber-700">Indexing {processing.company || processing.name}… {processing.progress}%</p>
         ) : ready.length ? (
-          <p className="mt-1 truncate text-xs text-slate-700" title={ready[0].name}>
+          <p className="mt-1 truncate text-xs text-slate-700" title={ready.map((d) => d.company).join(", ")}>
             <span className="mr-1.5 inline-block size-1.5 rounded-full bg-emerald-500 align-middle" />
-            {ready.length === 1 ? ready[0].name : `${ready.length} documents ready`}
+            {ready.length === 1 ? ready[0].company || ready[0].name : `${ready.length} manuals ready`}
           </p>
         ) : (
           <p className="mt-1 text-xs text-slate-500">No document indexed yet</p>

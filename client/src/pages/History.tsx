@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { History as HistoryIcon, MessageSquareText, Trash2, ChevronRight } from "lucide-react";
 import { PageHeader } from "@/components/Layout";
-import { Button, Card, EmptyState } from "@/components/ui";
+import { Badge, Button, Card, EmptyState } from "@/components/ui";
 import { api } from "@/lib/api";
 import { langNative } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
@@ -11,7 +11,8 @@ import { timeAgo } from "@/lib/utils";
 
 export default function History() {
   const [items, setItems] = useState<ConversationSummary[] | null>(null);
-  const { conversationId, setConversation } = useApp();
+  const { conversationId, setConversation, documents } = useApp();
+  const companyOf = (docId?: string) => documents.find((d) => d.id === docId)?.company;
   const nav = useNavigate();
 
   const load = () => api.conversations().then(setItems).catch(() => setItems([]));
@@ -51,7 +52,10 @@ export default function History() {
                     <MessageSquareText className="size-4" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-slate-900">{c.title}</p>
+                    <p className="flex items-center gap-2 text-sm font-medium text-slate-900">
+                      <span className="truncate">{c.title}</span>
+                      {companyOf(c.docId) && <Badge tone="brand" className="shrink-0">{companyOf(c.docId)}</Badge>}
+                    </p>
                     <p className="truncate text-xs text-slate-500">{c.lastMessage}</p>
                   </div>
                   <div className="hidden shrink-0 text-right sm:block">

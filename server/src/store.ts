@@ -11,6 +11,14 @@ export type Lang = "en" | "hi" | "gu";
 export interface DocumentRecord {
   id: string;
   name: string;
+  /** Company / product this manual belongs to; the assistant asks the user to pick one. */
+  company: string;
+  /** Full manufacturer name as printed in the PDF. */
+  manufacturer?: string;
+  /** The user typed this name, so it is never replaced by the detected one. */
+  companyManual?: boolean;
+  /** The name was read from the PDF text. */
+  companyDetected?: boolean;
   fileName: string;
   size: number;
   pages: number;
@@ -42,6 +50,8 @@ export interface ChatMessage {
 export interface Conversation {
   id: string;
   title: string;
+  /** The manual (document id = Pinecone namespace) this conversation is answered from. */
+  docId?: string;
   createdAt: string;
   updatedAt: string;
   messages: ChatMessage[];
@@ -99,6 +109,13 @@ class JsonCollection<T extends { id: string }> {
 
 export const documents = new JsonCollection<DocumentRecord>(path.join(config.dataDir, "documents.json"));
 export const conversations = new JsonCollection<Conversation>(path.join(config.dataDir, "conversations.json"));
+
+export const defaultCompany = (fileName: string) => fileName.replace(/\.pdf$/i, "").replace(/[_]+/g, " ").trim() || "Manual";
+
+// Documents saved before manuals had a company label.
+for (const d of documents.all()) {
+  if (!d.company) documents.patch(d.id, { company: defaultCompany(d.name) });
+}
 
 // Documents that were mid-processing when the server stopped can't resume; mark them failed.
 for (const d of documents.all()) {

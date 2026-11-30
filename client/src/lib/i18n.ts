@@ -25,6 +25,13 @@ export const WELCOME: Record<Lang, { title: string; body: string }> = {
   },
 };
 
+/** First question of every chat when more than one manual is indexed. */
+export const PICK: Record<Lang, { title: string; body: string }> = {
+  en: { title: "Which company's manual do you need help with?", body: "Choose one and I'll answer only from that manual." },
+  hi: { title: "आपको किस कंपनी के मैनुअल में मदद चाहिए?", body: "एक चुनें, मैं सिर्फ़ उसी मैनुअल से जवाब दूँगा।" },
+  gu: { title: "તમારે કઈ કંપનીના મેન્યુઅલ માટે મદદ જોઈએ છે?", body: "એક પસંદ કરો, હું ફક્ત તે જ મેન્યુઅલમાંથી જવાબ આપીશ." },
+};
+
 export const UI: Record<Lang, { placeholder: string; listening: string; thinking: string }> = {
   en: { placeholder: "Ask about the manual…", listening: "Listening…", thinking: "Searching the manual…" },
   hi: { placeholder: "मैनुअल के बारे में पूछें…", listening: "सुन रहा हूँ…", thinking: "मैनुअल में खोज रहा हूँ…" },

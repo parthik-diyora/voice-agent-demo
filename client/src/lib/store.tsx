@@ -32,7 +32,10 @@ interface AppState {
   serverDown: boolean;
   conversationId?: string;
   messages: ChatMessage[];
-  setConversation: (id: string | undefined, messages: ChatMessage[]) => void;
+  /** The manual (document id) the current chat is about; undefined = not chosen yet. */
+  manualId?: string;
+  setManualId: (id: string | undefined) => void;
+  setConversation: (id: string | undefined, messages: ChatMessage[], manualId?: string) => void;
   setConversationId: (id: string | undefined) => void;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
 }
@@ -46,6 +49,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [serverDown, setServerDown] = useState(false);
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [manualId, setManualId] = useState<string | undefined>();
   const timer = useRef<number | undefined>(undefined);
 
   const updateSettings = useCallback((p: Partial<Settings>) => {
@@ -83,9 +87,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer.current);
   }, [processing, serverDown, refreshDocuments]);
 
-  const setConversation = useCallback((id: string | undefined, msgs: ChatMessage[]) => {
+  const setConversation = useCallback((id: string | undefined, msgs: ChatMessage[], manual?: string) => {
     setConversationId(id);
     setMessages(msgs);
+    setManualId(manual);
   }, []);
 
   const value = useMemo<AppState>(
@@ -98,11 +103,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       serverDown,
       conversationId,
       messages,
+      manualId,
+      setManualId,
       setConversation,
       setConversationId,
       setMessages,
     }),
-    [settings, updateSettings, documents, refreshDocuments, docsLoaded, serverDown, conversationId, messages, setConversation],
+    [settings, updateSettings, documents, refreshDocuments, docsLoaded, serverDown, conversationId, messages, manualId, setConversation],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

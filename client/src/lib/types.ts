@@ -5,6 +5,9 @@ export type DocStatus = "uploaded" | "extracting" | "chunking" | "embedding" | "
 export interface DocumentRecord {
   id: string;
   name: string;
+  /** Company / product this manual belongs to. */
+  company: string;
+  manufacturer?: string;
   size: number;
   pages: number;
   chunks: number;
@@ -37,6 +40,8 @@ export interface ChatMessage {
 export interface Conversation {
   id: string;
   title: string;
+  /** The manual this conversation is answered from. */
+  docId?: string;
   createdAt: string;
   updatedAt: string;
   messages: ChatMessage[];
@@ -45,6 +50,7 @@ export interface Conversation {
 export interface ConversationSummary {
   id: string;
   title: string;
+  docId?: string;
   createdAt: string;
   updatedAt: string;
   messageCount: number;

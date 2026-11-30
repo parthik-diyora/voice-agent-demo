@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { CloudUpload, Eye, FileText, Loader2, MessageSquareText, Trash2, CircleAlert } from "lucide-react";
+import { CloudUpload, Eye, FileText, Loader2, MessageSquareText, Pencil, Trash2, CircleAlert } from "lucide-react";
 import { PageHeader } from "@/components/Layout";
 import { Button, Card, CardHeader, CardTitle, EmptyState, Progress, Sheet } from "@/components/ui";
 import { StatusBadge, StatusSteps } from "@/components/DocStatus";
@@ -15,6 +15,7 @@ export default function KnowledgeBase() {
   const [uploading, setUploading] = useState<{ name: string; pct: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<DocumentRecord | null>(null);
+  const [company, setCompany] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
   async function upload(file?: File) {
@@ -26,7 +27,8 @@ export default function KnowledgeBase() {
     setError(null);
     setUploading({ name: file.name, pct: 0 });
     try {
-      await api.upload(file, (pct) => setUploading({ name: file.name, pct }));
+      await api.upload(file, company.trim(), (pct) => setUploading({ name: file.name, pct }));
+      setCompany("");
       await refreshDocuments();
     } catch (e: any) {
       setError(e.message);
@@ -42,9 +44,27 @@ export default function KnowledgeBase() {
     await refreshDocuments();
   }
 
+  async function rename(d: DocumentRecord) {
+    const next = prompt("Company / product name shown to users when they choose a manual:", d.company)?.trim();
+    if (!next || next === d.company) return;
+    await api.renameCompany(d.id, next).catch((e) => setError(e.message));
+    await refreshDocuments();
+  }
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
-      <PageHeader title="Knowledge Base" description="Upload technical PDFs. They are extracted page by page, chunked, embedded and indexed for the assistant." />
+      <PageHeader title="Knowledge Base" description="Upload one manual per company. Each PDF is indexed separately, and the assistant asks which company's manual to use before answering." />
+
+      <label className="mb-3 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+        <span className="shrink-0 text-sm font-medium text-slate-700">Company / product</span>
+        <input
+          value={company}
+          onChange={(e) => setCompany(e.target.value)}
+          maxLength={60}
+          placeholder="e.g. INVT EC160A, Fuji FRENIC-Lift (leave empty to read it from the PDF)"
+          className="h-9 w-full max-w-md rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-brand-300 focus:outline-none focus:ring-4 focus:ring-brand-50"
+        />
+      </label>
 
       <div
         onDragOver={(e) => {
@@ -103,7 +123,7 @@ export default function KnowledgeBase() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-100 text-left text-xs font-medium text-slate-500">
-                  <th className="px-5 py-2.5 font-medium">Document</th>
+                  <th className="px-5 py-2.5 font-medium">Company / manual</th>
                   <th className="px-3 py-2.5 font-medium">Pages</th>
                   <th className="px-3 py-2.5 font-medium">Size</th>
                   <th className="px-3 py-2.5 font-medium">Chunks</th>
@@ -122,10 +142,17 @@ export default function KnowledgeBase() {
                             <FileText className="size-4" />
                           </div>
                           <div className="min-w-0">
-                            <p className="max-w-xs truncate font-medium text-slate-900" title={d.name}>
-                              {d.name}
+                            <p className="flex max-w-xs items-center gap-1 font-medium text-slate-900">
+                              <span className="truncate" title={d.company}>
+                                {d.company}
+                              </span>
+                              <Button variant="ghost" size="icon-sm" className="shrink-0" title="Rename company" onClick={() => rename(d)}>
+                                <Pencil />
+                              </Button>
                             </p>
-                            <p className="text-xs text-slate-500">Uploaded {timeAgo(d.uploadedAt)}</p>
+                            <p className="max-w-xs truncate text-xs text-slate-500" title={d.name}>
+                              {d.name} · uploaded {timeAgo(d.uploadedAt)}
+                            </p>
                           </div>
                         </div>
                       </td>
@@ -171,7 +198,7 @@ export default function KnowledgeBase() {
         )}
       </Card>
 
-      <Sheet open={!!preview} onOpenChange={(o) => !o && setPreview(null)} title={preview?.name} description={preview ? `${preview.pages} pages` : undefined}>
+      <Sheet open={!!preview} onOpenChange={(o) => !o && setPreview(null)} title={preview?.company} description={preview ? `${preview.pages} pages` : undefined}>
         {preview && <iframe title="PDF" src={api.documentFileUrl(preview.id)} className="min-h-0 w-full flex-1" />}
       </Sheet>
     </div>

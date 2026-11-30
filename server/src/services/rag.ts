@@ -3,7 +3,7 @@
 // Pipeline: detect language -> rewrite follow-up into standalone English search
 // queries (the manual is English) -> hybrid retrieval (Pinecone vectors + exact
 // code matching) -> grounded answer in the user's language with page citations.
-import { documents, type ChatMessage, type ChatSource, type Lang } from "../store.js";
+import { documents, type ChatMessage, type ChatSource, type DocumentRecord, type Lang } from "../store.js";
 import { getEmbeddings, searchVectors } from "./vector.js";
 import { bm25Search, extractCodes, extractFaultNumbers, faultCodeSearch, keywordSearch, nextChunks } from "./chunks.js";
 import { chatModel, invokeJson } from "./llm.js";
@@ -40,14 +40,19 @@ function historyText(history: ChatMessage[]): string {
     .join("\n");
 }
 
-export async function rewriteQuestion(question: string, history: ChatMessage[]): Promise<Rewrite> {
-  const system = `You prepare search queries for an English technical manual (an elevator controller operation manual).
+/** "INVT EC160A" style label for prompts: which manual(s) this conversation is about. */
+function manualLabel(docs: DocumentRecord[]): string {
+  return docs.map((d) => d.company || d.name).join(", ");
+}
+
+export async function rewriteQuestion(question: string, history: ChatMessage[], manual = ""): Promise<Rewrite> {
+  const system = `You prepare search queries for an English technical manual (a lift / elevator controller or lift inverter manual${manual ? `: ${manual}` : ""}).${manual ? ` The user has already chosen this manual; every question is about it.` : ""}
 Given the conversation and the latest user message (which may be English, Hindi, Gujarati, romanized Hindi/Gujarati, or mixed), return JSON:
 {"language":"en"|"hi"|"gu","smalltalk":boolean,"standalone_question":string,"search_queries":[string,string,string]}
 - smalltalk: true when the latest message is ONLY a greeting, thanks, acknowledgement or goodbye and asks nothing new (e.g. "ok", "okay thanks", "got it", "theek hai", "ठीक है, धन्यवाद", "સારું, આભાર", "bye"), typos included. Then set standalone_question to the message itself and search_queries to []. Do NOT turn such a message back into the previous question. Words like "ok", "okay", "thanks", "hi", "bye" (and their typos) are not language evidence: for them use the language of the user's earlier messages, or "en" if there are none. false for anything that asks or requests something (including "ok, and what about E30?").
 - language: the language the user is writing in. Romanized Hindi (e.g. "ye kaise kaam karta hai") => "hi". Romanized Gujarati (e.g. "aa kevi rite kaam kare che") => "gu". Plain English => "en".
 - standalone_question: the latest question translated to English and made self-contained using the conversation (resolve "it", "this", "that fault", "next step", etc.). Translate faithfully: keep every negation and the exact behaviour the user wants (e.g. "દરવાજો બંધ ન થાય અને lift ચાલુ રહે" = "the door does not close and the lift keeps running"; "ब्रेक न खुले" = "the brake does not open" — never flip or drop a negation).
-- search_queries: 3 diverse English keyword-style queries for retrieving relevant manual sections. Keep codes, terminal names, parameter names and fault codes exactly (e.g. "E30", "F1-02", "S24"). Use the manual's likely terminology (e.g. "motor parameter auto-tuning", "fault code 42", "encoder wiring", "door open delay time", "multi-function input overload signal", "brake release delay").
+- search_queries: 3 diverse English keyword-style queries for retrieving relevant manual sections. Keep codes, terminal names, parameter / function codes and fault / alarm codes exactly (e.g. "E30", "F1-02", "S24", "L01", "OC1", "Er7"). Use the manual's likely terminology (e.g. "motor parameter auto-tuning", "fault code 42", "encoder wiring", "door open delay time", "multi-function input overload signal", "brake release delay").
 - When the user describes a symptom (door opens late, lift stops, overload not detected...), at least one query should name the settings / parameters / input functions that control that behaviour, not just restate the symptom.
 - The message may be a speech transcript where codes are spelled out as words in any script, e.g. "ઈ થ્રી ઝીરો" / "ई थ्री ज़ीरो" / "E three zero" = "E30", "ઈસી વન સિક્સ ઝીરો એ" = "EC160A", "एफ वन डैश ज़ीरो टू" = "F1-02". Always write such codes in their exact compact form in standalone_question and search_queries.`;
   try {
@@ -72,16 +77,17 @@ Given the conversation and the latest user message (which may be English, Hindi,
  *    pinned to the top because a code the user named is almost always the key chunk.
  * RRF only uses ranks, so cosine scores and BM25 scores never have to be compared directly.
  */
-export async function retrieve(queries: string[], codeText: string, limit = 12): Promise<Retrieved[]> {
-  const ready = documents.all().filter((d) => d.status === "ready");
+export async function retrieve(queries: string[], codeText: string, docId?: string, limit = 12): Promise<Retrieved[]> {
+  // With a chosen manual only its namespace is searched, so companies never mix.
+  const ready = readyDocs(docId);
   if (!ready.length) return [];
   const K = 60;
   const byId = new Map<string, Retrieved>();
-  const add = (doc: { id: string; name: string }, c: { id: string; page: number; text: string }, rank: number, boost = 0) => {
+  const add = (doc: DocumentRecord, c: { id: string; page: number; text: string }, rank: number, boost = 0) => {
     const s = 1 / (K + rank) + boost;
     const prev = byId.get(c.id);
     if (prev) prev.score += s;
-    else byId.set(c.id, { id: c.id, docId: doc.id, docName: doc.name, page: c.page, text: c.text, score: s });
+    else byId.set(c.id, { id: c.id, docId: doc.id, docName: doc.company || doc.name, page: c.page, text: c.text, score: s });
   };
 
   // One batched embedding request for all queries (instead of one request per query).
@@ -118,9 +124,14 @@ export async function retrieve(queries: string[], codeText: string, limit = 12):
   return [...top, ...extra];
 }
 
-function answerSystemPrompt(lang: Lang): string {
-  return `You are a friendly, helpful voice and chat assistant for an elevator controller manual.
-Answer ONLY using the CONTEXT excerpts from the uploaded manual. Each excerpt is labelled with its page number.
+function readyDocs(docId?: string): DocumentRecord[] {
+  return documents.all().filter((d) => d.status === "ready" && (!docId || d.id === docId));
+}
+
+function answerSystemPrompt(lang: Lang, manual: string): string {
+  return `You are a friendly, helpful voice and chat assistant for a lift / elevator drive manual${manual ? `: ${manual}` : ""}.
+Answer ONLY using the CONTEXT excerpts from ${manual ? "that manual" : "the uploaded manual"}. Never use knowledge of other brands or models.
+Each excerpt is labelled with its page number.
 
 Rules:
 1. Reply entirely in ${LANG_NAME[lang]}.${lang !== "en" ? " Write naturally, the way a technician would speak it, not a stiff literal translation." : ""}
@@ -137,16 +148,17 @@ Rules:
 export async function answerQuestion(
   question: string,
   history: ChatMessage[],
-  stream: { onLang?: (lang: Lang) => void; onToken?: (text: string) => void; signal?: AbortSignal } = {},
+  stream: { onLang?: (lang: Lang) => void; onToken?: (text: string) => void; signal?: AbortSignal; docId?: string } = {},
 ): Promise<AnswerResult> {
-  const { onLang, onToken, signal } = stream;
+  const { onLang, onToken, signal, docId } = stream;
+  const manual = manualLabel(readyDocs(docId));
   const t0 = Date.now();
   // Nothing indexed: answer straight away without spending an LLM call.
   if (!documents.all().some((d) => d.status === "ready")) {
     const lang = detectScriptLang(question) ?? "en";
     return { answer: NO_DOCS[lang], lang, sources: [], found: false };
   }
-  const rewrite = await rewriteQuestion(question, history);
+  const rewrite = await rewriteQuestion(question, history, manual);
   const t1 = Date.now();
   // Language is always auto-detected: native script wins; for Latin text the LLM decides
   // (English vs romanized Hindi/Gujarati).
@@ -156,7 +168,7 @@ export async function answerQuestion(
 
   const queries = [rewrite.standalone_question, ...rewrite.search_queries].filter(Boolean);
   // "ok thanks" / "hi" need no manual lookup, and must not re-answer the previous question.
-  const chunks = rewrite.smalltalk ? [] : await retrieve(queries, `${question} ${rewrite.standalone_question}`);
+  const chunks = rewrite.smalltalk ? [] : await retrieve(queries, `${question} ${rewrite.standalone_question}`, docId);
 
   const t2 = Date.now();
 
@@ -169,7 +181,7 @@ export async function answerQuestion(
     : "(no relevant excerpts found)";
 
   const messages = [
-    { role: "system", content: answerSystemPrompt(lang) },
+    { role: "system", content: answerSystemPrompt(lang, manual) },
     ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
     {
       role: "user",

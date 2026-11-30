@@ -4,7 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { config, missingKeys } from "../config.js";
-import { documents, type DocumentRecord } from "../store.js";
+import { defaultCompany, documents, type DocumentRecord } from "../store.js";
 import { ingestDocument } from "../services/ingest.js";
 import { deleteNamespace } from "../services/vector.js";
 import { deleteChunks } from "../services/chunks.js";
@@ -51,6 +51,8 @@ documentsRouter.post("/", upload.single("file"), (req, res) => {
   const doc: DocumentRecord = {
     id: randomUUID().slice(0, 8),
     name,
+    company: String(req.body?.company || "").trim().slice(0, 60) || defaultCompany(name),
+    companyManual: Boolean(String(req.body?.company || "").trim()),
     fileName: req.file.filename,
     size: req.file.size,
     pages: 0,
@@ -63,6 +65,14 @@ documentsRouter.post("/", upload.single("file"), (req, res) => {
   res.status(201).json(doc);
   // Process in the background; the client polls for status.
   void ingestDocument(doc, req.file.path);
+});
+
+/** Rename the company / product label of a manual. */
+documentsRouter.patch("/:id", (req, res) => {
+  const company = String(req.body?.company || "").trim().slice(0, 60);
+  if (!company) return res.status(400).json({ error: "company is required" });
+  const d = documents.patch(req.params.id, { company, companyManual: true });
+  d ? res.json(d) : res.status(404).json({ error: "Not found" });
 });
 
 documentsRouter.delete("/:id", async (req, res) => {

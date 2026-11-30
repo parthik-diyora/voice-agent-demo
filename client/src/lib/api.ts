@@ -35,14 +35,17 @@ export const api = {
   health: () => req<Health>("/api/health"),
   stats: () => req<Stats>("/api/stats"),
   documents: () => req<DocumentRecord[]>("/api/documents"),
+  renameCompany: (id: string, company: string) =>
+    req<DocumentRecord>(`/api/documents/${id}`, { ...json({ company }), method: "PATCH" }),
   deleteDocument: (id: string) => req<{ ok: true }>(`/api/documents/${id}`, { method: "DELETE" }),
   documentFileUrl: (id: string, page?: number) => `/api/documents/${id}/file${page ? `#page=${page}` : ""}`,
 
   /** Upload with progress callback (fetch has no upload progress, so XHR). */
-  upload(file: File, onProgress: (pct: number) => void): Promise<DocumentRecord> {
+  upload(file: File, company: string, onProgress: (pct: number) => void): Promise<DocumentRecord> {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const form = new FormData();
+      form.append("company", company);
       form.append("file", file);
       xhr.open("POST", "/api/documents");
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
@@ -61,20 +64,22 @@ export const api = {
     });
   },
 
-  chat: (message: string, conversationId?: string) =>
+  chat: (message: string, conversationId?: string, docId?: string) =>
     req<{ conversationId: string; userMessage: ChatMessage; assistantMessage: ChatMessage; found: boolean }>(
       "/api/chat",
-      json({ message, conversationId }),
+      json({ message, conversationId, docId }),
     ),
 
   /** Streams the answer: calls onToken as text arrives, resolves with the final saved messages. */
   async chatStream(
     message: string,
     conversationId: string | undefined,
+    /** The manual (company) to answer from. */
+    docId: string | undefined,
     on: { token: (text: string) => void; lang?: (lang: Lang) => void },
     signal?: AbortSignal,
   ): Promise<ChatResult> {
-    const res = await fetch("/api/chat/stream", { ...json({ message, conversationId }), signal });
+    const res = await fetch("/api/chat/stream", { ...json({ message, conversationId, docId }), signal });
     if (!res.ok || !res.body) {
       let msg = `${res.status} ${res.statusText}`;
       try {

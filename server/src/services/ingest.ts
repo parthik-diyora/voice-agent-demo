@@ -1,9 +1,14 @@
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { Document } from "@langchain/core/documents";
-import { documents, type DocumentRecord } from "../store.js";
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { config } from "../config.js";
+import { defaultCompany, documents, type DocumentRecord } from "../store.js";
 import { extractPages } from "./pdf.js";
 import { getEmbeddings, getStore, deleteNamespace } from "./vector.js";
 import { saveChunks, type StoredChunk } from "./chunks.js";
+import { detectCompany } from "./company.js";
 
 // Progress budget per stage (sums to 100).
 const STAGE = { extract: [0, 20], chunk: [20, 25], embed: [25, 75], index: [75, 100] } as const;
@@ -32,6 +37,9 @@ export async function ingestDocument(doc: DocumentRecord, filePath: string) {
     }
     saveChunks(doc.id, chunks);
     set({ chunks: chunks.length, progress: STAGE.chunk[1] });
+
+    // Name the manual after the company printed in it (before it shows up as ready).
+    await detectCompany(doc.id);
 
     // 3. Embed (in batches, with progress)
     set({ status: "embedding" });
@@ -67,5 +75,33 @@ export async function ingestDocument(doc: DocumentRecord, filePath: string) {
   } catch (e: any) {
     console.error(`[ingest] ${doc.name} failed:`, e);
     set({ status: "failed", error: e?.message || String(e) });
+  }
+}
+
+/**
+ * PDFs copied straight into server/uploads (not uploaded through the UI) are registered
+ * and indexed at startup, each into its own namespace. The company label defaults to the
+ * file name and can be renamed in the Knowledge Base.
+ */
+export async function importLooseUploads() {
+  const known = new Set(documents.all().map((d) => d.fileName));
+  const loose = fs.readdirSync(config.uploadDir).filter((f) => f.toLowerCase().endsWith(".pdf") && !known.has(f));
+  for (const fileName of loose) {
+    const filePath = path.join(config.uploadDir, fileName);
+    const doc: DocumentRecord = {
+      id: randomUUID().slice(0, 8),
+      name: fileName,
+      company: defaultCompany(fileName),
+      fileName,
+      size: fs.statSync(filePath).size,
+      pages: 0,
+      chunks: 0,
+      status: "uploaded",
+      progress: 0,
+      uploadedAt: new Date().toISOString(),
+    };
+    documents.upsert(doc);
+    console.log(`[ingest] found ${fileName} in uploads; indexing as "${doc.company}" (namespace ${doc.id})`);
+    await ingestDocument(doc, filePath);
   }
 }

@@ -8,7 +8,7 @@ import { missingKeys } from "../config.js";
 export const chatRouter = Router();
 export const conversationsRouter = Router();
 
-type Turn = { message: string; convo: Partial<Conversation> & { id: string; messages: ChatMessage[] }; now: string };
+type Turn = { message: string; convo: Partial<Conversation> & { id: string; messages: ChatMessage[] }; now: string; docId?: string };
 
 function beginTurn(body: any): Turn | { error: string } {
   const message = String(body?.message || "").trim();
@@ -23,7 +23,13 @@ function beginTurn(body: any): Turn | { error: string } {
     updatedAt: now,
     messages: [],
   };
-  return { message, convo, now };
+  // Each conversation is answered from ONE manual (the company the user picked in the UI).
+  const docId = typeof body?.docId === "string" && body.docId ? body.docId : convo.docId;
+  if (docId && documents.get(docId)?.status !== "ready") {
+    return { error: "That manual is not available any more. Start a new chat and choose a manual." };
+  }
+  convo.docId = docId;
+  return { message, convo, now, docId };
 }
 
 function finishTurn({ message, convo, now }: Turn, result: AnswerResult) {
@@ -52,7 +58,7 @@ chatRouter.post("/", async (req, res) => {
   const turn = beginTurn(req.body);
   if ("error" in turn) return res.status(400).json(turn);
   try {
-    const result = await answerQuestion(turn.message, turn.convo.messages.slice());
+    const result = await answerQuestion(turn.message, turn.convo.messages.slice(), { docId: turn.docId });
     res.json(finishTurn(turn, result));
   } catch (e: any) {
     console.error("[chat] error:", e);
@@ -88,6 +94,7 @@ chatRouter.post("/stream", async (req, res) => {
       onLang: (lang) => send({ type: "meta", lang }),
       onToken: (text) => send({ type: "token", text }),
       signal: abort.signal,
+      docId: turn.docId,
     });
     if (abort.signal.aborted) return;
     send({ type: "done", ...finishTurn(turn, result) });
