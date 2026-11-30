@@ -1,0 +1,86 @@
+export type Lang = "en" | "hi" | "gu";
+
+export type DocStatus = "uploaded" | "extracting" | "chunking" | "embedding" | "indexing" | "ready" | "failed";
+
+export interface DocumentRecord {
+  id: string;
+  name: string;
+  size: number;
+  pages: number;
+  chunks: number;
+  status: DocStatus;
+  progress: number;
+  error?: string;
+  uploadedAt: string;
+  readyAt?: string;
+}
+
+export interface ChatSource {
+  docId: string;
+  docName: string;
+  page: number;
+  snippet: string;
+  score: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  lang: Lang;
+  sources?: ChatSource[];
+  createdAt: string;
+  pending?: boolean;
+  error?: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  lastMessage: string;
+  languages: Lang[];
+}
+
+export interface Stats {
+  totalDocuments: number;
+  readyDocuments: number;
+  processingDocuments: number;
+  failedDocuments: number;
+  indexedPages: number;
+  knowledgeChunks: number;
+  conversations: number;
+  questionsAsked: number;
+}
+
+export interface Health {
+  ok: boolean;
+  missingKeys: string[];
+  pinecone: "ok" | "error" | "not_configured";
+  pineconeError?: string;
+  pineconeIndex: string;
+  chatModel: string;
+  embeddingModel: string;
+  voiceStt: string;
+  voiceTts: string;
+}
+
+export interface VoiceConfig {
+  stt: string;
+  tts: string;
+  serverStt: boolean;
+  serverTts: boolean;
+  /** Server TTS voices the user can pick from, per language. */
+  voices?: Record<Lang, { id: string; label: string }[]>;
+  defaultVoices?: Record<Lang, string>;
+}
