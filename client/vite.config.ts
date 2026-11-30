@@ -9,6 +9,8 @@ export default defineConfig({
   server: {
     port: 5190,
     strictPort: true,
+    // allow VS Code port-forwarding (Dev Tunnels) hostnames
+    allowedHosts: [".devtunnels.ms"],
     proxy: { "/api": { target: "http://localhost:4600", changeOrigin: true } },
   },
 });
