@@ -5,9 +5,10 @@
 // code matching) -> grounded answer in the user's language with page citations.
 import { documents, type ChatMessage, type ChatSource, type DocumentRecord, type Lang } from "../store.js";
 import { getEmbeddings, searchVectors } from "./vector.js";
-import { bm25Search, extractCodes, extractFaultNumbers, faultCodeSearch, keywordSearch, nextChunks } from "./chunks.js";
+import { bm25Search, extractCodes, extractFaultNumbers, faultCodeSearch, keywordSearch, loadChunks, nextChunks } from "./chunks.js";
 import { chatModel, invokeJson } from "./llm.js";
 import { detectScriptLang, LANG_NAME, NOT_FOUND, NO_DOCS } from "./language.js";
+import { attachedManual, exactLines, isGlobalDrawing, manualRows, pageLabel, relatedLines } from "./sidecar.js";
 
 export interface AnswerResult {
   answer: string;
@@ -23,6 +24,8 @@ interface Retrieved {
   page: number;
   text: string;
   score: number;
+  /** From a wiring drawing attached to the chosen manual (cited as [d. N], not [p. N]). */
+  drawing?: boolean;
 }
 
 interface Rewrite {
@@ -52,7 +55,7 @@ Given the conversation and the latest user message (which may be English, Hindi,
 - smalltalk: true when the latest message is ONLY a greeting, thanks, acknowledgement or goodbye and asks nothing new (e.g. "ok", "okay thanks", "got it", "theek hai", "ठीक है, धन्यवाद", "સારું, આભાર", "bye"), typos included. Then set standalone_question to the message itself and search_queries to []. Do NOT turn such a message back into the previous question. Words like "ok", "okay", "thanks", "hi", "bye" (and their typos) are not language evidence: for them use the language of the user's earlier messages, or "en" if there are none. false for anything that asks or requests something (including "ok, and what about E30?").
 - language: the language the user is writing in. Romanized Hindi (e.g. "ye kaise kaam karta hai") => "hi". Romanized Gujarati (e.g. "aa kevi rite kaam kare che") => "gu". Plain English => "en".
 - standalone_question: the latest question translated to English and made self-contained using the conversation (resolve "it", "this", "that fault", "next step", etc.). Translate faithfully: keep every negation and the exact behaviour the user wants (e.g. "દરવાજો બંધ ન થાય અને lift ચાલુ રહે" = "the door does not close and the lift keeps running"; "ब्रेक न खुले" = "the brake does not open" — never flip or drop a negation).
-- search_queries: 3 diverse English keyword-style queries for retrieving relevant manual sections. Keep codes, terminal names, parameter / function codes and fault / alarm codes exactly (e.g. "E30", "F1-02", "S24", "L01", "OC1", "Er7"). Use the manual's likely terminology (e.g. "motor parameter auto-tuning", "fault code 42", "encoder wiring", "door open delay time", "multi-function input overload signal", "brake release delay").
+- search_queries: 3 diverse English keyword-style queries for retrieving relevant manual sections. Keep codes, terminal names, parameter / function codes and fault / alarm codes exactly (e.g. "E30", "F1-02", "S24", "L01", "OC1", "Er7"). Use the manual's likely terminology (e.g. "motor parameter auto-tuning", "fault code 42", "encoder wiring", "door open delay time", "multi-function input overload signal", "brake release delay"). For wiring questions keep wire labels and terminal block names exactly (e.g. "TB3 terminal 7 DOF level reed", "relay card terminal BR0", "brake contactor coil BR2").
 - When the user describes a symptom (door opens late, lift stops, overload not detected...), at least one query should name the settings / parameters / input functions that control that behaviour, not just restate the symptom.
 - The message may be a speech transcript where codes are spelled out as words in any script, e.g. "ઈ થ્રી ઝીરો" / "ई थ्री ज़ीरो" / "E three zero" = "E30", "ઈસી વન સિક્સ ઝીરો એ" = "EC160A", "एफ वन डैश ज़ीरो टू" = "F1-02". Always write such codes in their exact compact form in standalone_question and search_queries.`;
   try {
@@ -77,9 +80,12 @@ Given the conversation and the latest user message (which may be English, Hindi,
  *    pinned to the top because a code the user named is almost always the key chunk.
  * RRF only uses ranks, so cosine scores and BM25 scores never have to be compared directly.
  */
-export async function retrieve(queries: string[], codeText: string, docId?: string, limit = 12): Promise<Retrieved[]> {
-  // With a chosen manual only its namespace is searched, so companies never mix.
-  const ready = readyDocs(docId);
+export async function retrieve(queries: string[], codeText: string, docId?: string, limit = 12, onlyDrawing?: string): Promise<Retrieved[]> {
+  // With a chosen manual only its namespace and its own drawings are searched, so companies never mix.
+  const named = onlyDrawing ? documents.get(onlyDrawing) : undefined;
+  const drawings = named ? [named] : drawingsOf(docId);
+  const isDrawing = new Set(drawings.map((d) => d.id));
+  const ready = onlyDrawing ? drawings : [...readyDocs(docId).filter((d) => !isDrawing.has(d.id)), ...drawings];
   if (!ready.length) return [];
   const K = 60;
   const byId = new Map<string, Retrieved>();
@@ -87,7 +93,7 @@ export async function retrieve(queries: string[], codeText: string, docId?: stri
     const s = 1 / (K + rank) + boost;
     const prev = byId.get(c.id);
     if (prev) prev.score += s;
-    else byId.set(c.id, { id: c.id, docId: doc.id, docName: doc.company || doc.name, page: c.page, text: c.text, score: s });
+    else byId.set(c.id, { id: c.id, docId: doc.id, docName: doc.company || doc.name, page: c.page, text: c.text, score: s, drawing: isDrawing.has(doc.id) });
   };
 
   // One batched embedding request for all queries (instead of one request per query).
@@ -107,18 +113,25 @@ export async function retrieve(queries: string[], codeText: string, docId?: stri
     }),
   );
 
-  const top = [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
+  // The manual keeps its full share and the drawing gets slots of its own. Ranked together, a
+  // drawing (a few dozen sections, so every search returns most of them) would push manual
+  // pages out even on questions that have nothing to do with wiring.
+  const ranked = [...byId.values()].sort((a, b) => b.score - a.score);
+  const manualTop = ranked.filter((c) => !c.drawing).slice(0, limit);
+  // Each drawing gets its own slots, so one panel's drawing never crowds out another's.
+  // A panel named in the question has the context to itself.
+  const top = [...manualTop, ...drawings.flatMap((d) => ranked.filter((c) => c.docId === d.id).slice(0, named ? limit : 5))];
 
   // Context expansion: the strongest hits bring their continuation chunk(s), so parameter
   // value lists and procedures that cross a chunk boundary reach the model complete.
   const have = new Set(top.map((c) => c.id));
   const extra: Retrieved[] = [];
-  for (const c of top.slice(0, 5)) {
+  for (const c of manualTop.slice(0, 5)) {
     const count = /definitions? of|as follows|setting range/i.test(c.text) ? 2 : 1;
     for (const n of nextChunks(c.id, count)) {
       if (have.has(n.id)) continue;
       have.add(n.id);
-      extra.push({ id: n.id, docId: c.docId, docName: c.docName, page: n.page, text: n.text, score: c.score * 0.9 });
+      extra.push({ id: n.id, docId: c.docId, docName: c.docName, page: n.page, text: n.text, score: c.score * 0.9, drawing: c.drawing });
     }
   }
   return [...top, ...extra];
@@ -128,21 +141,62 @@ function readyDocs(docId?: string): DocumentRecord[] {
   return documents.all().filter((d) => d.status === "ready" && (!docId || d.id === docId));
 }
 
-function answerSystemPrompt(lang: Lang, manual: string): string {
+const PANEL_GENERIC = new Set("wiring diagram drawing auto door panel lift elevator manual controller inverter base the and for".split(" "));
+const panelWords = (s: string) => (s.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) || []).filter((w) => !PANEL_GENERIC.has(w));
+
+/**
+ * The global drawing a question names by a word of its own ("HEER" for "HEER G+9 Auto Door
+ * Wiring Diagram"): a word no other ready document's name contains, so "INVT" never counts.
+ */
+function namedDrawing(text: string): DocumentRecord | undefined {
+  const all = documents.all().filter((d) => d.status === "ready");
+  const said = new Set(panelWords(text));
+  return all
+    .filter((d) => isGlobalDrawing(d))
+    .find((d) => panelWords(d.company).some((w) => said.has(w) && !all.some((o) => o.id !== d.id && panelWords(o.company).includes(w))));
+}
+
+/** Wiring drawings answered together with the chosen manual (all attached drawings when none is chosen). */
+function drawingsOf(docId?: string): DocumentRecord[] {
+  const all = documents.all();
+  const own = all.filter((d) => {
+    if (d.status !== "ready") return false;
+    const parent = attachedManual(d, all);
+    return parent && (!docId || parent.id === docId);
+  });
+  // Drawings with no manual of their own are answered in every chat, except where the chosen
+  // manual has its own drawing: there an unnamed question is about that panel, and another
+  // panel's wiring would contradict it. Named ("HEER panel ...") they are always used.
+  return own.length && docId ? own : [...own, ...all.filter((d) => d.status === "ready" && isGlobalDrawing(d))];
+}
+
+function answerSystemPrompt(lang: Lang, manual: string, withDrawing = false, drawingNames: string[] = []): string {
   return `You are a friendly, helpful voice and chat assistant for a lift / elevator drive manual${manual ? `: ${manual}` : ""}.
 Answer ONLY using the CONTEXT excerpts from ${manual ? "that manual" : "the uploaded manual"}. Never use knowledge of other brands or models.
-Each excerpt is labelled with its page number.
+Each excerpt is labelled with its page number.${
+    withDrawing
+      ? `
+The context has two kinds of source: excerpts labelled [Page N] are from the manual, excerpts labelled [Drawing page N] are from a panel's wiring drawing. Use both together: the drawing tells which wire / terminal / relay / contactor is connected where in this panel; the manual tells what a controller terminal or parameter does, its settings, and fault causes. A good answer usually joins them (e.g. the drawing shows the switch on input S14, the manual says how S14 is defined and which fault appears when it fails). Manual pages and drawing pages are numbered separately: cite manual pages as [p. N] and drawing pages as [d. N], and never mix the two up.
+The manual describes each terminal's FACTORY DEFAULT function; a panel may wire something else to a multi-function input. When the drawing wires a signal to a terminal whose default function in the manual is different (e.g. the drawing puts the fire switch on an input the manual lists as motor thermal protection by default), say both facts plainly and state that in this panel the input is used for the drawing's signal, so its function parameter must be set to match; do not describe the drawing's signal with the manual's default function. A parameter note such as "(the parameter F1_23 is set to 43 by default)" belongs ONLY to the terminal whose row it is in: take it from the EXACT ROWS for that terminal, never from a neighbouring row.${
+          drawingNames.length > 1
+            ? `
+Several wiring drawings are available, each for a DIFFERENT panel: ${drawingNames.join("; ")}. Each drawing excerpt names its drawing in its label. Never combine connections from two drawings into one answer path, and never apply one panel's wiring to another. Always name the drawing a wiring fact comes from. If the question does not say which panel and the drawings give different answers, give each drawing's answer separately, labelled with its drawing name.`
+            : ""
+        }`
+      : ""
+  }
 
 Rules:
 1. Reply entirely in ${LANG_NAME[lang]}.${lang !== "en" ? " Write naturally, the way a technician would speak it, not a stiff literal translation." : ""}
 2. Keep product names, parameter codes, fault codes, terminal names, units and technical terms exactly as written in the manual (in English), e.g. EC160A, F1-02, E30, encoder, autotuning.
 3. Explain simply and clearly. Prefer short paragraphs or a short numbered list for procedures. Avoid long walls of text. Keep it suitable for being read aloud (no tables, no long code blocks).
-4. Cite the page for every factual statement using the format [p. N] (always Latin digits and "p.", in every language), e.g. "... set F1-02 to 1 [p. 45]".
-5. Never invent values, steps, codes or specifications that are not in the context.
+4. Cite the page for every factual statement using the format [p. N] (always Latin digits and "p.", in every language), e.g. "... set F1-02 to 1 [p. 45]".${withDrawing ? ' For a fact from a [Drawing page N] excerpt write [d. N] instead, e.g. "USL is wired to input S14 [d. 2]".' : ""}
+5. Never invent values, steps, codes or specifications that are not in the context. The codes and values written in these rules (F1-02, F0_12, S22, 24, E30 ...) are only illustrations of the format: never give one of them as an answer unless the context itself states it for the terminal or function the user asked about. If the context shows what a terminal does but no parameter for it, say that and do not make up a parameter.
 6. Users are often technicians describing a symptom or a wiring setup ("door opens late", "sensor is on terminal S24, how do I configure overload?"). The manual rarely answers such questions in one sentence: connect the relevant pieces from the context (terminal -> its function / default, the parameter that defines it and its setting values, related timing parameters, fault descriptions and countermeasures) into practical guidance. If the context only partly answers, give what is there and briefly say what the manual does not cover.
 7. Configuring an input / terminal / function: when the user wants a terminal or input point to perform a function (e.g. "full-load switch wired to S22"), find the parameter that defines that input (e.g. "F0_12 Multi-function definition of input point LINE1 (S22)"), look up its list of setting values, and tell them the exact value that selects the wanted function (e.g. "set F0_12 = 24 (Full load signal)"). What a value means comes ONLY from the parameter's definition list ("N : <function>"). Notes in wiring / terminal tables such as "(the parameter X is set to N by default)" are factory defaults: they do not tell you that N means the function, and they can disagree with the parameter table. Before writing "set X = N", find "N : ..." in the definition list and check that it is the wanted function; never recommend a value just because it is the default. If excerpts disagree on a default, trust the parameter's own table and mention the difference briefly.
-8. Only if NOTHING in the context is relevant to the question, reply with exactly this sentence and nothing else: ${NOT_FOUND[lang]}
-9. Greetings / small talk / "what can you do": reply briefly and friendly in ${LANG_NAME[lang]} without citations, and invite a question about the manual.`;
+8. Wiring diagram pages list each component's terminals with the wire label on each terminal. Two terminals carrying the same wire label are connected. To trace a wire or a circuit, follow the same label from one component to the next across excerpts (e.g. brake supply: relay contact BR0 -> BR1 -> BR2 -> brake contactor coil), and name every terminal on the way (block, terminal number, label). Only state connections that the excerpts show; if a link is not shown, say so.
+9. Only if NOTHING in the context is relevant to the question, reply with exactly this sentence and nothing else: ${NOT_FOUND[lang]}
+10. Greetings / small talk / "what can you do": reply briefly and friendly in ${LANG_NAME[lang]} without citations, and invite a question about the manual.`;
 }
 
 export async function answerQuestion(
@@ -151,7 +205,11 @@ export async function answerQuestion(
   stream: { onLang?: (lang: Lang) => void; onToken?: (text: string) => void; signal?: AbortSignal; docId?: string } = {},
 ): Promise<AnswerResult> {
   const { onLang, onToken, signal, docId } = stream;
-  const manual = manualLabel(readyDocs(docId));
+  const attached = new Set(drawingsOf(docId).map((d) => d.id));
+  let focus: DocumentRecord | undefined;
+  const withDrawing = attached.size > 0;
+  const drawingNames = drawingsOf(docId).map((d) => d.company || d.name);
+  const manual = manualLabel(readyDocs(docId).filter((d) => !attached.has(d.id)));
   const t0 = Date.now();
   // Nothing indexed: answer straight away without spending an LLM call.
   if (!documents.all().some((d) => d.status === "ready")) {
@@ -168,26 +226,68 @@ export async function answerQuestion(
 
   const queries = [rewrite.standalone_question, ...rewrite.search_queries].filter(Boolean);
   // "ok thanks" / "hi" need no manual lookup, and must not re-answer the previous question.
-  const chunks = rewrite.smalltalk ? [] : await retrieve(queries, `${question} ${rewrite.standalone_question}`, docId);
+  // A question that names another panel ("HEER panel ma DOF ...") is answered from that panel's
+  // drawing alone: the chosen manual and other drawings describe different equipment.
+  focus = namedDrawing(`${question} ${rewrite.standalone_question} ${historyText(history.slice(-2))}`);
+  if (focus) drawingNames.splice(0, drawingNames.length, focus.company || focus.name);
+  const drawingMode = withDrawing || !!focus;
+  const chunks = rewrite.smalltalk ? [] : await retrieve(queries, `${question} ${rewrite.standalone_question}`, docId, 12, focus?.id);
+
+  const hopRows: string[] = [];
+  // Second hop, drawing -> manual: the drawing rows that answer the question name controller
+  // terminals the user never typed ("USL" is wired to "S14"). Fetch what the manual says about
+  // those terminals too, otherwise the answer has the wiring but not the terminal's function.
+  if (withDrawing && chunks.length) {
+    const fromDrawing = chunks.filter((c) => c.drawing);
+    const rows = exactLines(`${question} ${rewrite.standalone_question}`, fromDrawing);
+    // No label in the question ("motor contactor feedback"): go by the rows that share its words.
+    if (!rows.length) {
+      rows.push(...relatedLines(rewrite.standalone_question, fromDrawing));
+      hopRows.push(...rows);
+    }
+    const asked = new Set(extractCodes(`${question} ${rewrite.standalone_question}`));
+    const hop = extractCodes(rows.join("\n").replace(/\[[^\]]*\]/g, " ")).filter((c) => !asked.has(c) && /^(S|Y|DC|L|T|X|AI|AO)\d+$/.test(c));
+    const have = new Set(chunks.map((c) => c.id));
+    for (const doc of focus ? [] : readyDocs(docId).filter((d) => !attached.has(d.id))) {
+      const rows = manualRows([...new Set([...hop, ...asked])].slice(0, 6), loadChunks(doc.id));
+      for (const r of rows) {
+        // Said outright, because a model asked "which parameter?" otherwise borrows the neighbouring row's.
+        const none = /parameter|F\d[_-]\d/i.test(r.row) ? "" : ` (the manual's row for ${r.code} names NO parameter; any parameter in a nearby excerpt belongs to another terminal)`;
+        hopRows.push(`[Page ${r.chunk.page}, manual terminal table] ${r.code}: ${r.row}${none}`);
+      }
+      // The chunk a row came from joins the context, so the page can be cited and opened.
+      const extra = rows.length ? rows.map((r) => r.chunk) : keywordSearch(doc.id, hop.slice(0, 4), 4);
+      for (const c of extra) {
+        if (have.has(c.id)) continue;
+        have.add(c.id);
+        chunks.push({ id: c.id, docId: doc.id, docName: doc.company || doc.name, page: c.page, text: c.text, score: 0.01 });
+      }
+    }
+  }
 
   const t2 = Date.now();
 
   const context = chunks.length
     ? chunks
         .slice()
-        .sort((a, b) => a.page - b.page)
-        .map((c) => `[Page ${c.page}]\n${c.text}`)
+        .sort((a, b) => Number(!!a.drawing) - Number(!!b.drawing) || a.page - b.page)
+        .map((c) => `[${pageLabel(c)}]\n${c.text}`)
         .join("\n\n---\n\n")
     : "(no relevant excerpts found)";
+  // Wiring diagrams: the rows that name the asked terminal / wire, pulled out of the excerpts.
+  const exact = [...exactLines(`${question} ${rewrite.standalone_question}`, chunks), ...hopRows];
+  const exactBlock = exact.length
+    ? `EXACT ROWS naming the terminals / wire labels in the question (copied from the excerpts above; these rows are the authority: read terminal numbers, functions and parameters from them, never by counting positions in a list or from a neighbouring row of an excerpt):\n${exact.join("\n")}\n\n`
+    : "";
 
   const messages = [
-    { role: "system", content: answerSystemPrompt(lang, manual) },
+    { role: "system", content: answerSystemPrompt(lang, focus ? `${focus.company} (wiring drawing only)` : manual, drawingMode, drawingNames) },
     ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
     {
       role: "user",
       content: rewrite.smalltalk
         ? `The user just said: "${question}"\nThis is only a greeting / thanks / acknowledgement, not a question. Reply ONLY in ${LANG_NAME[lang]} (even if earlier messages were in another language) with one or two short, warm sentences that fit what they said, and offer further help with the manual. Use everyday spoken phrasing, not a literal translation of English idioms. Style examples: English "You're welcome! Let me know if you have any other questions about the manual." / Hindi "कोई बात नहीं! मैनुअल के बारे में और कुछ पूछना हो तो बताइए।" / Gujarati "કોઈ વાંધો નહીં! મેન્યુઅલ વિશે બીજું કંઈ પૂછવું હોય તો જણાવજો." Do NOT repeat or summarise your previous answer, and do not add citations.`
-        : `CONTEXT:\n${context}\n\nQUESTION (${LANG_NAME[lang]} answer required): ${question}\n(Approximate English translation: ${rewrite.standalone_question} — if it conflicts with the original question, follow the original.)`,
+        : `CONTEXT:\n${context}\n\n${exactBlock}QUESTION (${LANG_NAME[lang]} answer required): ${question}\n(Approximate English translation: ${rewrite.standalone_question} — if it conflicts with the original question, follow the original.)`,
     },
   ];
 
@@ -208,19 +308,28 @@ export async function answerQuestion(
   );
 
   const found = !answer.includes(NOT_FOUND[lang]) && !answer.includes(NOT_FOUND.en);
-  const cited = new Set([...answer.matchAll(/\[p(?:age)?\.?\s*(\d+)/gi)].map((m) => Number(m[1])));
+  // "[p. 12, 14]" = manual pages, "[d. 3]" = pages of the attached wiring drawing.
+  const citedPages = (re: RegExp) =>
+    new Set([...answer.matchAll(re)].flatMap((m) => m[1].split(/\s*[,\-–]\s*/).map(Number)));
+  const cited = {
+    p: citedPages(/\[p(?:age)?\.?\s*(\d+(?:\s*[,\-–]\s*\d+)*)/gi),
+    d: citedPages(/\[d(?:rawing)?\.?\s*(\d+(?:\s*[,\-–]\s*\d+)*)/gi),
+  };
 
   let sources: ChatSource[] = [];
-  if (found && cited.size) {
+  if (found && cited.p.size + cited.d.size) {
     // One source per cited page, with the best-matching snippet for that page.
-    const seen = new Set<number>();
+    const seen = new Set<string>();
     for (const c of chunks) {
-      if (cited.has(c.page) && !seen.has(c.page)) {
-        seen.add(c.page);
-        sources.push({ docId: c.docId, docName: c.docName, page: c.page, snippet: c.text.slice(0, 280), score: c.score });
+      const kind = c.drawing ? "d" : "p";
+      // Two drawings can both have a cited page N; keep one source per drawing.
+      const key = `${kind}${c.page}${c.drawing ? c.docId : ""}`;
+      if (cited[kind].has(c.page) && !seen.has(key)) {
+        seen.add(key);
+        sources.push({ docId: c.docId, docName: c.docName, page: c.page, snippet: c.text.slice(0, 280), score: c.score, drawing: c.drawing || undefined });
       }
     }
-    sources.sort((a, b) => a.page - b.page);
+    sources.sort((a, b) => Number(!!a.drawing) - Number(!!b.drawing) || a.page - b.page);
   }
 
   return { answer, lang, sources, found };

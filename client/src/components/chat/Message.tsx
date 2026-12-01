@@ -15,14 +15,18 @@ export function AssistantAvatar({ className }: { className?: string }) {
   );
 }
 
-/** Turn "[p. 12]" / "[p. 12, 14]" into markdown links rendered as clickable page chips. */
+/**
+ * Turn "[p. 12]" / "[p. 12, 14]" into markdown links rendered as clickable page chips.
+ * "[d. 3]" is a page of the wiring drawing attached to the manual.
+ */
 function linkCitations(md: string): string {
-  return md.replace(/\[p(?:age)?\.?\s*(\d+(?:\s*[,\-–]\s*\d+)*)\]/gi, (_m, nums: string) =>
-    nums
+  return md.replace(/\[(p(?:age)?|d(?:rawing)?)\.?\s*(\d+(?:\s*[,\-–]\s*\d+)*)\]/gi, (_m, kind: string, nums: string) => {
+    const d = kind.toLowerCase().startsWith("d");
+    return nums
       .split(/\s*[,\-–]\s*/)
-      .map((n) => `[p.${n}](#page-${n})`)
-      .join(" "),
-  );
+      .map((n) => (d ? `[Drawing p.${n}](#dpage-${n})` : `[p.${n}](#page-${n})`))
+      .join(" ");
+  });
 }
 
 type SourceRef = Pick<ChatSource, "docId" | "docName" | "page">;
@@ -78,10 +82,12 @@ export const MessageView = memo(function MessageView({ message: m, playState, is
   const paused = isActive && playState === "paused";
   const loading = isActive && playState === "loading";
 
-  const refFor = (page: number): SourceRef | null => {
-    const s = m.sources?.find((x) => x.page === page) ?? m.sources?.[0];
+  const refFor = (page: number, drawing: boolean): SourceRef | null => {
+    const mine = m.sources?.filter((x) => !!x.drawing === drawing);
+    const s = mine?.find((x) => x.page === page) ?? mine?.[0];
     if (s) return { docId: s.docId, docName: s.docName, page };
-    return fallbackDoc ? { docId: fallbackDoc.id, docName: fallbackDoc.name, page } : null;
+    // The fallback is the manual itself, which is the wrong PDF for a drawing page.
+    return fallbackDoc && !drawing ? { docId: fallbackDoc.id, docName: fallbackDoc.name, page } : null;
   };
 
   return (
@@ -100,21 +106,22 @@ export const MessageView = memo(function MessageView({ message: m, playState, is
           <ReactMarkdown
             components={{
               a: ({ href, children }) => {
-                const page = href?.startsWith("#page-") ? Number(href.slice(6)) : null;
+                const drawing = !!href?.startsWith("#dpage-");
+                const page = drawing ? Number(href!.slice(7)) : href?.startsWith("#page-") ? Number(href.slice(6)) : null;
                 if (!page)
                   return (
                     <a href={href} target="_blank" rel="noreferrer" className="text-brand-700 underline">
                       {children}
                     </a>
                   );
-                const ref = refFor(page);
+                const ref = refFor(page, drawing);
                 return (
                   <button
                     onClick={() => ref && onOpenSource(ref)}
                     className="mx-0.5 inline-flex -translate-y-px cursor-pointer items-center rounded-md bg-brand-50 px-1.5 py-px align-middle text-[11px] font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-100"
-                    title={`Open page ${page}`}
+                    title={drawing ? `Open wiring drawing page ${page}` : `Open page ${page}`}
                   >
-                    p.{page}
+                    {drawing ? "Drawing " : ""}p.{page}
                   </button>
                 );
               },
@@ -181,12 +188,13 @@ export const MessageView = memo(function MessageView({ message: m, playState, is
               {m.sources.map((s) => (
                 <button
                   key={`${s.docId}-${s.page}`}
+                  aria-label={s.drawing ? `Wiring drawing page ${s.page}` : `Page ${s.page}`}
                   onClick={() => onOpenSource(s)}
                   title={s.snippet}
                   className="flex max-w-full cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left text-xs shadow-xs transition-colors hover:border-brand-300 hover:bg-brand-50/50"
                 >
                   <FileText className="size-3.5 shrink-0 text-red-500" />
-                  <span className="font-semibold text-slate-800">Page {s.page}</span>
+                  <span className="font-semibold text-slate-800">{s.drawing ? "Drawing page" : "Page"} {s.page}</span>
                   <span className="hidden max-w-52 truncate text-slate-500 sm:inline">{s.snippet.replace(/\s+/g, " ")}</span>
                 </button>
               ))}

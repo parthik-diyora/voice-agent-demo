@@ -46,7 +46,8 @@ export default function Assistant() {
   const lastInputWasVoice = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  const readyDocs = documents.filter((d) => d.status === "ready");
+  // Drawings attached to a manual are answered with it, so they are not a choice of their own.
+  const readyDocs = documents.filter((d) => d.status === "ready" && !d.attachedTo);
   const processingDoc = documents.find((d) => !["ready", "failed"].includes(d.status));
   // Every chat is about ONE manual. With several indexed, the user is asked which company first.
   const manual = readyDocs.find((d) => d.id === manualId) ?? (readyDocs.length === 1 ? readyDocs[0] : undefined);

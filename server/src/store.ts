@@ -36,6 +36,8 @@ export interface ChatSource {
   page: number;
   snippet: string;
   score: number;
+  /** The page is from a wiring drawing attached to the manual (cited as [d. N]). */
+  drawing?: boolean;
 }
 
 export interface ChatMessage {

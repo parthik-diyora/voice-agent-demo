@@ -14,7 +14,7 @@ import type { Lang, VoiceConfig } from "./types";
 
 export function speakableText(md: string): string {
   return md
-    .replace(/\[p(?:age)?\.?\s*\d+(?:\s*[,\-–]\s*\d+)*\]/gi, "") // citations
+    .replace(/\[(?:p(?:age)?|d(?:rawing)?)\.?\s*\d+(?:\s*[,\-–]\s*\d+)*\]/gi, "") // citations (manual and drawing pages)
     .replace(/```[\s\S]*?```/g, "")
     .replace(/[*_`#>|]/g, "")
     .replace(/^\s*[-•]\s+/gm, "")

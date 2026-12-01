@@ -16,6 +16,8 @@ export interface DocumentRecord {
   error?: string;
   uploadedAt: string;
   readyAt?: string;
+  /** Wiring drawing answered together with this manual (document id, "*" = every manual); never offered as a manual of its own. */
+  attachedTo?: string;
 }
 
 export interface ChatSource {
@@ -24,6 +26,8 @@ export interface ChatSource {
   page: number;
   snippet: string;
   score: number;
+  /** Page of a wiring drawing attached to the manual (cited as [d. N]). */
+  drawing?: boolean;
 }
 
 export interface ChatMessage {

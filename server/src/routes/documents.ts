@@ -8,6 +8,7 @@ import { defaultCompany, documents, type DocumentRecord } from "../store.js";
 import { ingestDocument } from "../services/ingest.js";
 import { deleteNamespace } from "../services/vector.js";
 import { deleteChunks } from "../services/chunks.js";
+import { attachedManual, isGlobalDrawing } from "../services/sidecar.js";
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -24,7 +25,12 @@ const upload = multer({
 
 export const documentsRouter = Router();
 
-documentsRouter.get("/", (_req, res) => res.json(documents.all()));
+// `attachedTo`: this document is a drawing answered together with that manual ("*" = with
+// every manual), so the assistant does not offer it as a manual of its own.
+documentsRouter.get("/", (_req, res) => {
+  const all = documents.all();
+  res.json(all.map((d) => ({ ...d, attachedTo: isGlobalDrawing(d) ? "*" : attachedManual(d, all)?.id })));
+});
 
 documentsRouter.get("/:id", (req, res) => {
   const d = documents.get(req.params.id);
@@ -65,6 +71,16 @@ documentsRouter.post("/", upload.single("file"), (req, res) => {
   res.status(201).json(doc);
   // Process in the background; the client polls for status.
   void ingestDocument(doc, req.file.path);
+});
+
+/** Re-run ingestion on an uploaded PDF, e.g. after adding or fixing its diagram sidecar in server/knowledge/. */
+documentsRouter.post("/:id/reindex", (req, res) => {
+  const d = documents.get(req.params.id);
+  if (!d) return res.status(404).json({ error: "Not found" });
+  if (["extracting", "chunking", "embedding", "indexing"].includes(d.status))
+    return res.status(409).json({ error: "Document is already being indexed" });
+  res.status(202).json(documents.patch(d.id, { status: "uploaded", progress: 0 }));
+  void ingestDocument(d, path.join(config.uploadDir, d.fileName));
 });
 
 /** Rename the company / product label of a manual. */

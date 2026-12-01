@@ -9,6 +9,7 @@ import { extractPages } from "./pdf.js";
 import { getEmbeddings, getStore, deleteNamespace } from "./vector.js";
 import { saveChunks, type StoredChunk } from "./chunks.js";
 import { detectCompany } from "./company.js";
+import { loadSidecar, sidecarCompany, splitSidecarPage } from "./sidecar.js";
 
 // Progress budget per stage (sums to 100).
 const STAGE = { extract: [0, 20], chunk: [20, 25], embed: [25, 75], index: [75, 100] } as const;
@@ -20,6 +21,12 @@ export async function ingestDocument(doc: DocumentRecord, filePath: string) {
     // 1. Extract
     set({ status: "extracting", progress: 0 });
     const pages = await extractPages(filePath, (d, t) => set({ pages: t, progress: at(STAGE.extract, d / t) }));
+    // Drawings: swap the jumbled pdf.js labels for the verified transcription (see sidecar.ts).
+    const sidecar = loadSidecar(doc.name);
+    if (sidecar) {
+      for (const p of pages) if (sidecar.has(p.page)) p.text = sidecar.get(p.page)!;
+      console.log(`[ingest] ${doc.name}: using verified diagram text for pages ${[...sidecar.keys()].join(", ")}`);
+    }
     const textPages = pages.filter((p) => p.text.length > 20);
     if (!textPages.length) throw new Error("No extractable text found. The PDF may be scanned images (OCR not supported in this demo).");
 
@@ -32,14 +39,18 @@ export async function ingestDocument(doc: DocumentRecord, filePath: string) {
     });
     const chunks: StoredChunk[] = [];
     for (const p of textPages) {
-      const parts = await splitter.splitText(p.text);
+      const parts = sidecar?.has(p.page)
+        ? (await Promise.all(splitSidecarPage(p.text).map((s) => (s.length > 2000 ? splitter.splitText(s) : [s])))).flat()
+        : await splitter.splitText(p.text);
       parts.forEach((t) => chunks.push({ id: `${doc.id}-${chunks.length}`, docId: doc.id, page: p.page, text: t }));
     }
     saveChunks(doc.id, chunks);
     set({ chunks: chunks.length, progress: STAGE.chunk[1] });
 
     // Name the manual after the company printed in it (before it shows up as ready).
-    await detectCompany(doc.id);
+    const label = sidecarCompany(doc.name);
+    if (label && !doc.companyManual) set({ company: label, companyDetected: true });
+    else await detectCompany(doc.id);
 
     // 3. Embed (in batches, with progress)
     set({ status: "embedding" });

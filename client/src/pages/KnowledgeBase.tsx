@@ -153,6 +153,11 @@ export default function KnowledgeBase() {
                             <p className="max-w-xs truncate text-xs text-slate-500" title={d.name}>
                               {d.name} · uploaded {timeAgo(d.uploadedAt)}
                             </p>
+                            {d.attachedTo && (
+                              <p className="mt-0.5 max-w-xs truncate text-xs font-medium text-brand-700">
+                                Wiring drawing · {d.attachedTo === "*" ? "answered in every chat" : `answered together with ${documents.find((m) => m.id === d.attachedTo)?.company ?? "its manual"}`}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </td>
