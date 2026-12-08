@@ -9,6 +9,7 @@ import { extractPages } from "./pdf.js";
 import { getEmbeddings, getStore, deleteNamespace } from "./vector.js";
 import { saveChunks, type StoredChunk } from "./chunks.js";
 import { detectCompany } from "./company.js";
+import { detectCategory, folderCategory } from "./category.js";
 import { loadSidecar, sidecarCompany, splitSidecarPage } from "./sidecar.js";
 
 // Progress budget per stage (sums to 100).
@@ -51,6 +52,8 @@ export async function ingestDocument(doc: DocumentRecord, filePath: string) {
     const label = sidecarCompany(doc.name);
     if (label && !doc.companyManual) set({ company: label, companyDetected: true });
     else await detectCompany(doc.id);
+    // Main category + manual / drawing, so it is answered together with its product family.
+    await detectCategory(doc.id);
 
     // 3. Embed (in batches, with progress)
     set({ status: "embedding" });
@@ -92,17 +95,29 @@ export async function ingestDocument(doc: DocumentRecord, filePath: string) {
 /**
  * PDFs copied straight into server/uploads (not uploaded through the UI) are registered
  * and indexed at startup, each into its own namespace. The company label defaults to the
- * file name and can be renamed in the Knowledge Base.
+ * file name and can be renamed in the Knowledge Base. PDFs in a sub folder
+ * (uploads/VEGA/*.pdf) form one category named after the folder.
  */
 export async function importLooseUploads() {
-  const known = new Set(documents.all().map((d) => d.fileName));
-  const loose = fs.readdirSync(config.uploadDir).filter((f) => f.toLowerCase().endsWith(".pdf") && !known.has(f));
-  for (const fileName of loose) {
+  const known = new Set(documents.all().map((d) => d.fileName.replace(/\\/g, "/")));
+  const isPdf = (f: string) => f.toLowerCase().endsWith(".pdf");
+  const top = fs.readdirSync(config.uploadDir, { withFileTypes: true });
+  const loose = [
+    ...top.filter((e) => e.isFile() && isPdf(e.name)).map((e) => e.name),
+    ...top
+      .filter((e) => e.isDirectory())
+      .flatMap((dir) => fs.readdirSync(path.join(config.uploadDir, dir.name)).filter(isPdf).map((f) => `${dir.name}/${f}`)),
+  ].filter((f) => !known.has(f));
+  // Biggest first, so a category's main manual is indexed before its boards and drawings.
+  const size = (f: string) => fs.statSync(path.join(config.uploadDir, f)).size;
+  for (const fileName of loose.sort((a, b) => size(b) - size(a))) {
     const filePath = path.join(config.uploadDir, fileName);
+    const name = path.posix.basename(fileName);
     const doc: DocumentRecord = {
       id: randomUUID().slice(0, 8),
-      name: fileName,
-      company: defaultCompany(fileName),
+      name,
+      company: defaultCompany(name),
+      category: folderCategory(fileName) || undefined,
       fileName,
       size: fs.statSync(filePath).size,
       pages: 0,

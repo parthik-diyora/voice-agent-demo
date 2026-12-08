@@ -158,6 +158,29 @@ export function faultCodeSearch(docId: string, numbers: string[], limit = 3): St
 }
 
 /**
+ * The fault-table row for each asked fault number, cut from the chunks that hold it: from "30 Safety
+ * circuit ..." up to the next row ("31 Door lock ..."). Fault tables are long, and a model reading
+ * several of their pages at once can take a neighbouring row's description (fault 9 for fault 30).
+ */
+export function faultRows(numbers: string[], chunks: { page: number; text: string }[]): { fault: string; page: number; row: string }[] {
+  const out: { fault: string; page: number; row: string }[] = [];
+  for (const n of numbers) {
+    const start = new RegExp(`(?:^|\\s)0*${n}\\s+(?=[A-Z][a-z])`);
+    const next = new RegExp(`\\s0*${Number(n) + 1}\\s+[A-Z][a-z]`);
+    for (const c of chunks) {
+      if (!/fault code/i.test(c.text)) continue;
+      const m = start.exec(c.text);
+      if (!m) continue;
+      let row = c.text.slice(m.index + m[0].length);
+      const end = next.exec(row);
+      row = row.slice(0, end ? end.index : 600).replace(/\s+/g, " ").trim();
+      if (row && !out.some((o) => o.fault === n && o.row === row)) out.push({ fault: n, page: c.page, row });
+    }
+  }
+  return out.slice(0, 4);
+}
+
+/**
  * The chunk(s) that follow a given chunk in the document. Parameter value lists
  * ("Definitions of F0_12 to F0_14: 2: ..., 25: Overload signal, ...") often run across
  * chunk and page boundaries, so the answer needs the continuation to see every option.

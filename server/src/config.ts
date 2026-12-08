@@ -10,8 +10,18 @@ const useOpenRouter = Boolean(openrouterKey);
 /** OpenRouter model ids are "provider/model"; add the "openai/" prefix if it was left off. */
 const model = (name: string) => (useOpenRouter && !name.includes("/") ? `openai/${name}` : name);
 
+/** A folder from the environment (absolute, or relative to server/), else the default inside server/. */
+const dir = (env: string | undefined, fallback: string) => path.resolve(root, env?.trim() || fallback);
+
 export const config = {
   port: Number(process.env.PORT || 4600),
+  /** Interface to listen on. Behind nginx set HOST=127.0.0.1 so the port is not reachable from outside. */
+  host: process.env.HOST?.trim() || "",
+  isProd: process.env.NODE_ENV === "production",
+  /** "user:password". When set, the whole site (pages and API) asks for this login. */
+  basicAuth: process.env.BASIC_AUTH?.trim() || "",
+  /** Comma separated origins allowed to call the API from another site. Empty = same origin only in production. */
+  corsOrigins: (process.env.CORS_ORIGIN || "").split(",").map((s) => s.trim()).filter(Boolean),
   provider: useOpenRouter ? "openrouter" : "openai",
   /** Key and base URL for every OpenAI-compatible call (chat, embeddings, STT). */
   openaiKey: openrouterKey || process.env.OPENAI_API_KEY || "",
@@ -40,8 +50,26 @@ export const config = {
       gu: process.env.SARVAM_SPEAKER_GU || "pooja_gu_conversational",
     },
   },
-  uploadDir: path.join(root, "uploads"),
-  dataDir: path.join(root, "data"),
+  /** Mobile SDK API (/api/v1). Login is turned off while accessCode is empty. */
+  sdk: {
+    /** Shared code users enter on the login screen, together with their name. */
+    accessCode: process.env.SDK_ACCESS_CODE?.trim() || "",
+    /** Signs access tokens. Empty = a random one per start (apps then just refresh their token). */
+    jwtSecret: process.env.JWT_SECRET?.trim() || "",
+    accessTtlSec: Number(process.env.ACCESS_TOKEN_TTL_SEC || 15 * 60),
+    refreshTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS || 30),
+  },
+  /** Live voice calls from the app (/api/v1/live). Needs SARVAM_API_KEY. */
+  live: {
+    /** Pause that ends the user's turn. Shorter answers sooner but may cut slow speakers off. */
+    endSilenceMs: Math.min(Math.max(Number(process.env.LIVE_END_SILENCE_MS || 600), 200), 3000),
+    /** Say "Okay, let me check the manual" while the answer is being looked up. Off by default: the screen shows "Checking the manual…". */
+    filler: process.env.LIVE_FILLER === "on",
+    /** A call is ended after this long. */
+    maxMinutes: Number(process.env.LIVE_MAX_MINUTES || 30),
+  },
+  uploadDir: dir(process.env.UPLOAD_DIR, "uploads"),
+  dataDir: dir(process.env.DATA_DIR, "data"),
 };
 
 export function missingKeys(): string[] {

@@ -11,9 +11,11 @@ export interface Settings {
   voiceNames: Partial<Record<Lang, string>>;
   /** Chosen server (Sarvam) voice per language; unset = server default. */
   serverVoices: Partial<Record<Lang, string>>;
+  /** Language of questions and answers; "auto" = detected from what the user says. */
+  language: "auto" | Lang;
 }
 
-const DEFAULTS: Settings = { autoSpeak: true, handsFree: true, speechRate: 1, voiceNames: {}, serverVoices: {} };
+const DEFAULTS: Settings = { autoSpeak: true, handsFree: true, speechRate: 1, voiceNames: {}, serverVoices: {}, language: "auto" };
 
 function loadSettings(): Settings {
   try {

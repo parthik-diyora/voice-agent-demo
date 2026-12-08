@@ -61,7 +61,13 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         ) : ready.length ? (
           <p className="mt-1 truncate text-xs text-slate-700" title={ready.map((d) => d.company).join(", ")}>
             <span className="mr-1.5 inline-block size-1.5 rounded-full bg-emerald-500 align-middle" />
-            {ready.length === 1 ? ready[0].company || ready[0].name : `${ready.length} manuals ready`}
+            {ready.length === 1
+              ? ready[0].company || ready[0].name
+              : (() => {
+                  // One picker choice per category; global drawings ("*") are no choice of their own.
+                  const choices = ready.filter((d) => !d.attachedTo).length;
+                  return `${ready.length} documents · ${choices} ${choices === 1 ? "category" : "categories"}`;
+                })()}
           </p>
         ) : (
           <p className="mt-1 text-xs text-slate-500">No document indexed yet</p>

@@ -16,7 +16,7 @@ interface Identity {
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 /** Cover, preface and back cover are where manuals print the maker and the model. */
-function coverText(chunks: StoredChunk[]): string {
+export function coverText(chunks: StoredChunk[]): string {
   const lastPage = Math.max(...chunks.map((c) => c.page));
   const pick = (pages: StoredChunk[], max: number) => pages.map((c) => c.text).join("\n").slice(0, max);
   return `FRONT PAGES:\n${pick(chunks.filter((c) => c.page <= 4), 4000)}\n\nBACK PAGES:\n${pick(chunks.filter((c) => c.page >= lastPage - 2), 2000)}`;

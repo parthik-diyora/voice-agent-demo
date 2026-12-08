@@ -37,6 +37,8 @@ export const api = {
   documents: () => req<DocumentRecord[]>("/api/documents"),
   renameCompany: (id: string, company: string) =>
     req<DocumentRecord>(`/api/documents/${id}`, { ...json({ company }), method: "PATCH" }),
+  setCategory: (id: string, category: string) =>
+    req<DocumentRecord>(`/api/documents/${id}`, { ...json({ category }), method: "PATCH" }),
   deleteDocument: (id: string) => req<{ ok: true }>(`/api/documents/${id}`, { method: "DELETE" }),
   documentFileUrl: (id: string, page?: number) => `/api/documents/${id}/file${page ? `#page=${page}` : ""}`,
 
@@ -76,10 +78,12 @@ export const api = {
     conversationId: string | undefined,
     /** The manual (company) to answer from. */
     docId: string | undefined,
+    /** Answer language chosen in the UI; undefined = auto-detect. */
+    lang: Lang | undefined,
     on: { token: (text: string) => void; lang?: (lang: Lang) => void },
     signal?: AbortSignal,
   ): Promise<ChatResult> {
-    const res = await fetch("/api/chat/stream", { ...json({ message, conversationId, docId }), signal });
+    const res = await fetch("/api/chat/stream", { ...json({ message, conversationId, docId, lang }), signal });
     if (!res.ok || !res.body) {
       let msg = `${res.status} ${res.statusText}`;
       try {
@@ -115,10 +119,11 @@ export const api = {
   deleteConversation: (id: string) => req<{ ok: true }>(`/api/conversations/${id}`, { method: "DELETE" }),
 
   voiceConfig: () => req<VoiceConfig>("/api/voice/config"),
-  async stt(audio: Blob): Promise<{ text: string; lang?: string }> {
+  async stt(audio: Blob, lang?: Lang): Promise<{ text: string; lang?: string }> {
     const form = new FormData();
     const ext = audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : "webm";
     form.append("audio", audio, `speech.${ext}`);
+    if (lang) form.append("lang", lang); // chosen in the UI; omitted = auto-detect
     return req("/api/voice/stt", { method: "POST", body: form });
   },
   async tts(text: string, lang: string, voice?: string): Promise<Blob> {

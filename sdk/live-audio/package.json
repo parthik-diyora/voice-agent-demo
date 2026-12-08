@@ -1,0 +1,17 @@
+{
+  "name": "@docvoice/live-audio",
+  "version": "0.1.0",
+  "description": "Echo-cancelled microphone streaming and interruptible playback for DocVoice live calls (Expo native module)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "react-native": "src/index.ts",
+  "files": ["src", "android", "expo-module.config.json"],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "react-native": "*"
+  },
+  "license": "UNLICENSED"
+}

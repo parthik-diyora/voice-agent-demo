@@ -16,7 +16,11 @@ export interface DocumentRecord {
   error?: string;
   uploadedAt: string;
   readyAt?: string;
-  /** Wiring drawing answered together with this manual (document id, "*" = every manual); never offered as a manual of its own. */
+  /** Main category (product family, e.g. "VEGA"); its manuals and drawings are answered together. */
+  category?: string;
+  /** A panel drawing (wiring diagram), not a manual. */
+  drawing?: boolean;
+  /** Answered together with that category's main manual (document id, "*" = every manual); never offered as a choice of its own. */
   attachedTo?: string;
 }
 

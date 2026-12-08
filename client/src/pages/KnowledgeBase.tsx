@@ -51,9 +51,16 @@ export default function KnowledgeBase() {
     await refreshDocuments();
   }
 
+  async function recategorize(d: DocumentRecord) {
+    const next = prompt("Main category (documents with the same category are answered together, e.g. a controller's manuals and its panel drawings):", d.category ?? "")?.trim();
+    if (!next || next === d.category) return;
+    await api.setCategory(d.id, next).catch((e) => setError(e.message));
+    await refreshDocuments();
+  }
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
-      <PageHeader title="Knowledge Base" description="Upload one manual per company. Each PDF is indexed separately, and the assistant asks which company's manual to use before answering." />
+      <PageHeader title="Knowledge Base" description="Upload manuals and panel drawings. Each PDF is filed under its main category (e.g. a controller with its boards and panel drawings), and the assistant asks which category to use, then answers from all of its documents together." />
 
       <label className="mb-3 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span className="shrink-0 text-sm font-medium text-slate-700">Company / product</span>
@@ -153,10 +160,20 @@ export default function KnowledgeBase() {
                             <p className="max-w-xs truncate text-xs text-slate-500" title={d.name}>
                               {d.name} · uploaded {timeAgo(d.uploadedAt)}
                             </p>
-                            {d.attachedTo && (
-                              <p className="mt-0.5 max-w-xs truncate text-xs font-medium text-brand-700">
-                                Wiring drawing · {d.attachedTo === "*" ? "answered in every chat" : `answered together with ${documents.find((m) => m.id === d.attachedTo)?.company ?? "its manual"}`}
-                              </p>
+                            {d.attachedTo === "*" ? (
+                              <p className="mt-0.5 max-w-xs truncate text-xs font-medium text-brand-700">Wiring drawing · answered in every chat</p>
+                            ) : (
+                              d.category && (
+                                <p className="mt-0.5 flex max-w-xs items-center gap-1 text-xs font-medium text-brand-700">
+                                  <span className="truncate" title={d.category}>
+                                    {d.drawing ? "Wiring drawing" : "Manual"} · {d.category}
+                                    {d.attachedTo ? ` (answered with ${documents.find((m) => m.id === d.attachedTo)?.company ?? "its main manual"})` : d.status === "ready" ? " (main)" : ""}
+                                  </span>
+                                  <Button variant="ghost" size="icon-sm" className="shrink-0" title="Change category" onClick={() => recategorize(d)}>
+                                    <Pencil />
+                                  </Button>
+                                </p>
+                              )
                             )}
                           </div>
                         </div>

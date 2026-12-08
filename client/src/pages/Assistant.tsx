@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowUp, BookOpen, Building2, FileText, Headphones, Loader2, Mic, Plus, Square, Volume2, VolumeX, X, ExternalLink } from "lucide-react";
+import { ArrowUp, BookOpen, Languages, Building2, FileText, Headphones, Loader2, Mic, Plus, Square, Volume2, VolumeX, X, ExternalLink } from "lucide-react";
 import { Button, Select, Sheet, Tip } from "@/components/ui";
 import { AssistantAvatar, MessageView } from "@/components/chat/Message";
 import { api } from "@/lib/api";
-import { useApp } from "@/lib/store";
+import { useApp, type Settings } from "@/lib/store";
 import { detectLang, LANGS, PICK, UI, WELCOME } from "@/lib/i18n";
 import { completeSentenceEnd, speakableText, useSpeechInput, useSpeechOutput, useVoiceConfig } from "@/lib/voice";
 import type { ChatMessage, ChatSource, DocumentRecord, Lang } from "@/lib/types";
@@ -15,6 +15,9 @@ type SourceRef = Pick<ChatSource, "docId" | "docName" | "page">;
 const uid = () => Math.random().toString(36).slice(2);
 
 const words = (s: string): string[] => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+/** What the picker shows: the category (all its manuals and drawings are answered together). */
+const label = (d: DocumentRecord) => d.category || d.company;
+
 const GENERIC = new Set(["lift", "electric", "series", "elevator", "manual", "controller", "inverter", "drive", "the", "for", "and"]);
 
 /**
@@ -25,12 +28,23 @@ const GENERIC = new Set(["lift", "electric", "series", "elevator", "manual", "co
 function matchManual(text: string, docs: DocumentRecord[]): { doc: DocumentRecord; rest: number } | null {
   const said = words(text);
   const hits = docs.filter((d) => {
-    const own = words(d.company).filter((w) => w.length >= 3 && !GENERIC.has(w) && !docs.some((o) => o.id !== d.id && words(o.company).includes(w)));
+    const own = words(label(d)).filter((w) => w.length >= 3 && !GENERIC.has(w) && !docs.some((o) => o.id !== d.id && words(label(o)).includes(w)));
     return own.some((w) => said.includes(w));
   });
   if (hits.length !== 1) return null;
-  const name = new Set(words(hits[0].company));
+  const name = new Set(words(label(hits[0])));
   return { doc: hits[0], rest: said.filter((w) => !name.has(w)).length };
+}
+
+/** "3 manuals · 1 drawing · 420 pages" for a category; "Fuji Electric · 254 pages" for a single manual. */
+function groupSummary(d: DocumentRecord, all: DocumentRecord[]): string {
+  const docs = [d, ...all.filter((o) => o.status === "ready" && o.attachedTo === d.id)];
+  const pages = docs.reduce((s, o) => s + o.pages, 0);
+  if (docs.length === 1) return `${d.manufacturer ? `${d.manufacturer} · ` : ""}${d.pages} pages`;
+  const drawings = docs.filter((o) => o.drawing).length;
+  const manuals = docs.length - drawings;
+  const part = (n: number, w: string) => (n ? [`${n} ${w}${n > 1 ? "s" : ""}`] : []);
+  return [...part(manuals, "manual"), ...part(drawings, "drawing"), `${pages} pages`].join(" · ");
 }
 
 export default function Assistant() {
@@ -46,18 +60,20 @@ export default function Assistant() {
   const lastInputWasVoice = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Drawings attached to a manual are answered with it, so they are not a choice of their own.
+  // One choice per category: its other manuals and drawings are answered with it, so they are not a choice of their own.
   const readyDocs = documents.filter((d) => d.status === "ready" && !d.attachedTo);
   const processingDoc = documents.find((d) => !["ready", "failed"].includes(d.status));
   // Every chat is about ONE manual. With several indexed, the user is asked which company first.
   const manual = readyDocs.find((d) => d.id === manualId) ?? (readyDocs.length === 1 ? readyDocs[0] : undefined);
   const needPick = readyDocs.length > 1 && !manual;
 
-  // Conversation language is always auto-detected (last message's language).
+  // Language picked in the header; "auto" = detected from the last message.
+  const fixedLang = settings.language === "auto" ? undefined : settings.language;
   const convLang: Lang = useMemo(() => {
+    if (fixedLang) return fixedLang;
     for (let i = messages.length - 1; i >= 0; i--) if (!messages[i].pending && !messages[i].error) return messages[i].lang;
     return "en";
-  }, [messages]);
+  }, [messages, fixedLang]);
 
   /* ---------------- open conversation from history (?c=id) ---------------- */
   useEffect(() => {
@@ -101,7 +117,7 @@ export default function Assistant() {
       speech.stop();
       setNotice(null);
       setInput("");
-      const guess = detectLang(q) ?? convLang;
+      const guess = fixedLang ?? detectLang(q) ?? convLang;
       const userTmp: ChatMessage = { id: uid(), role: "user", content: q, lang: detectLang(q) ?? "en", createdAt: new Date().toISOString() };
       const botTmp: ChatMessage = { id: uid(), role: "assistant", content: UI[guess].thinking, lang: guess, createdAt: "", pending: true };
       setMessages((m) => [...m, userTmp, botTmp]);
@@ -131,6 +147,7 @@ export default function Assistant() {
           q,
           conversationId,
           docId,
+          fixedLang,
           {
             lang: (l) => (lang = l),
             token: (piece) => {
@@ -166,7 +183,7 @@ export default function Assistant() {
         textRef.current?.focus();
       }
     },
-    [busy, conversationId, convLang, manual, needPick, readyDocs, setConversationId, setManualId, setMessages, settings.autoSpeak, speech],
+    [busy, conversationId, convLang, fixedLang, manual, needPick, readyDocs, setConversationId, setManualId, setMessages, settings.autoSpeak, speech],
   );
 
   /* ---------------- voice input ---------------- */
@@ -178,7 +195,7 @@ export default function Assistant() {
     onNoSpeech: () => setNotice(lastInputWasVoice.current && settings.handsFree ? "Conversation paused. Tap the mic to continue." : "I didn't hear anything. Tap the mic and try again."),
   });
   listenRef.current = () => {
-    if (mic.state === "idle" && !busy) void mic.start(convLang);
+    if (mic.state === "idle" && !busy) void mic.start(convLang, !!fixedLang);
   };
 
   const toggleMic = () => {
@@ -186,7 +203,7 @@ export default function Assistant() {
     if (mic.state !== "idle") return;
     speech.stop(); // interrupt playback
     setNotice(null);
-    void mic.start(convLang);
+    void mic.start(convLang, !!fixedLang);
   };
 
   /* ---------------- misc ---------------- */
@@ -239,8 +256,8 @@ export default function Assistant() {
             {manual ? (
               <>
                 <span className="inline-block size-1.5 rounded-full bg-emerald-500" />
-                <span className="truncate">{manual.company}</span>
-                <span className="hidden sm:inline">· auto-detects English, हिन्दी, ગુજરાતી</span>
+                <span className="truncate">{label(manual)}</span>
+                <span className="hidden sm:inline">· {fixedLang ? `answers in ${LANGS.find((l) => l.code === fixedLang)?.label ?? fixedLang}` : "auto-detects English, हिन्दी, ગુજરાતી"}</span>
               </>
             ) : needPick ? (
               <>
@@ -258,11 +275,23 @@ export default function Assistant() {
           <Select
             value={manual.id}
             onValueChange={pickManual}
-            options={readyDocs.map((d) => ({ value: d.id, label: d.company }))}
+            options={readyDocs.map((d) => ({ value: d.id, label: label(d) }))}
             icon={<Building2 className="size-3.5 text-slate-400" />}
             className="hidden h-8 max-w-52 text-xs md:inline-flex"
           />
         )}
+        <Select
+          value={settings.language}
+          onValueChange={(v) => updateSettings({ language: v as Settings["language"] })}
+          options={[
+            { value: "auto", label: "Auto" },
+            { value: "en", label: "English" },
+            { value: "hi", label: "हिन्दी" },
+            { value: "gu", label: "ગુજરાતી" },
+          ]}
+          icon={<Languages className="size-3.5 text-slate-400" />}
+          className="h-8 w-auto text-xs"
+        />
         <Tip label={settings.autoSpeak ? "Auto-speak answers: on" : "Auto-speak answers: off"}>
           <Button variant={settings.autoSpeak ? "soft" : "ghost"} size="icon" onClick={() => updateSettings({ autoSpeak: !settings.autoSpeak })}>
             {settings.autoSpeak ? <Volume2 /> : <VolumeX />}
@@ -327,11 +356,8 @@ export default function Assistant() {
                     >
                       <Building2 className={cn("size-4 shrink-0", d.id === manual?.id ? "text-brand-600" : "text-slate-400")} />
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-semibold text-slate-900">{d.company}</span>
-                        <span className="block truncate text-[11px] text-slate-500">
-                          {d.manufacturer ? `${d.manufacturer} · ` : ""}
-                          {d.pages} pages
-                        </span>
+                        <span className="block truncate text-sm font-semibold text-slate-900">{label(d)}</span>
+                        <span className="block truncate text-[11px] text-slate-500">{groupSummary(d, documents)}</span>
                       </span>
                     </button>
                   ))}
@@ -362,7 +388,7 @@ export default function Assistant() {
               onResume={speech.resume}
               onStop={speech.stop}
               onOpenSource={setPreview}
-              fallbackDoc={manual ? { id: manual.id, name: manual.company } : undefined}
+              fallbackDoc={manual ? { id: manual.id, name: label(manual) } : undefined}
             />
           ))}
         </div>

@@ -100,6 +100,29 @@ export async function searchVectors(docId: string, vectors: number[][], topK = 6
   );
 }
 
+let warmVector: number[] | null = null;
+let warming: Promise<void> | null = null;
+/**
+ * Open as many Pinecone connections as one question uses (its queries run in parallel: about 4
+ * per manual or drawing), plus the embeddings / LLM connection, so the next question finds them
+ * open. Called when a live call starts and every minute during it. Each query reads 1 match.
+ */
+export function warmConnections(parallel = 16): Promise<void> {
+  warming ??= (async () => {
+    try {
+      const embed = getEmbeddings().embedDocuments(["warm up"]);
+      warmVector ??= (await embed)[0];
+      const index = await getIndex();
+      await Promise.all([embed, ...Array.from({ length: parallel }, () => index.query({ vector: warmVector!, topK: 1 }))]);
+    } catch (e: any) {
+      console.warn("[warm] skipped:", e?.message || e);
+    } finally {
+      warming = null;
+    }
+  })();
+  return warming;
+}
+
 /** Open the Pinecone + embeddings connections at startup so the first question isn't slow. */
 export async function warmUp(): Promise<void> {
   const t = Date.now();

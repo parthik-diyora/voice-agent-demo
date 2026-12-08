@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
-import { conversations, documents, type ChatMessage, type Conversation } from "../store.js";
+import { conversations, documents, type ChatMessage, type Conversation, type Lang } from "../store.js";
 import { answerQuestion, type AnswerResult } from "../services/rag.js";
 import { detectScriptLang } from "../services/language.js";
 import { missingKeys } from "../config.js";
@@ -8,7 +8,7 @@ import { missingKeys } from "../config.js";
 export const chatRouter = Router();
 export const conversationsRouter = Router();
 
-type Turn = { message: string; convo: Partial<Conversation> & { id: string; messages: ChatMessage[] }; now: string; docId?: string };
+type Turn = { message: string; convo: Partial<Conversation> & { id: string; messages: ChatMessage[] }; now: string; docId?: string; lang?: Lang };
 
 function beginTurn(body: any): Turn | { error: string } {
   const message = String(body?.message || "").trim();
@@ -29,7 +29,9 @@ function beginTurn(body: any): Turn | { error: string } {
     return { error: "That manual is not available any more. Start a new chat and choose a manual." };
   }
   convo.docId = docId;
-  return { message, convo, now, docId };
+  // Answer language chosen in the UI; absent = auto-detect.
+  const lang = ["en", "hi", "gu"].includes(body?.lang) ? (body.lang as Lang) : undefined;
+  return { message, convo, now, docId, lang };
 }
 
 function finishTurn({ message, convo, now }: Turn, result: AnswerResult) {
@@ -58,7 +60,7 @@ chatRouter.post("/", async (req, res) => {
   const turn = beginTurn(req.body);
   if ("error" in turn) return res.status(400).json(turn);
   try {
-    const result = await answerQuestion(turn.message, turn.convo.messages.slice(), { docId: turn.docId });
+    const result = await answerQuestion(turn.message, turn.convo.messages.slice(), { docId: turn.docId, lang: turn.lang });
     res.json(finishTurn(turn, result));
   } catch (e: any) {
     console.error("[chat] error:", e);
@@ -95,6 +97,7 @@ chatRouter.post("/stream", async (req, res) => {
       onToken: (text) => send({ type: "token", text }),
       signal: abort.signal,
       docId: turn.docId,
+      lang: turn.lang,
     });
     if (abort.signal.aborted) return;
     send({ type: "done", ...finishTurn(turn, result) });

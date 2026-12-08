@@ -1,0 +1,29 @@
+{
+  "name": "@docvoice/react-native",
+  "version": "0.1.0",
+  "description": "React Native screens and hooks for DocVoice AI: sign-in, site picker, chat with streamed answers and voice.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "react-native": "src/index.ts",
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@docvoice/core": "*",
+    "@docvoice/live-audio": "*"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*",
+    "expo-audio": "*",
+    "expo-file-system": "*",
+    "expo-secure-store": "*",
+    "expo-speech": "*",
+    "expo": "*",
+    "expo-keep-awake": "*"
+  },
+  "license": "UNLICENSED"
+}

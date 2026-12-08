@@ -1,0 +1,9 @@
+expo.modules.docvoiceliveaudio.docvoice-live-audio-pngs-0 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\build\generated\res\pngs\debug
+expo.modules.docvoiceliveaudio.docvoice-live-audio-updated_navigation_xml-1 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\build\generated\updated_navigation_xml\debug
+expo.modules.docvoiceliveaudio.docvoice-live-audio-mergeDebugResources-2 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\build\intermediates\incremental\debug\mergeDebugResources\merged.dir
+expo.modules.docvoiceliveaudio.docvoice-live-audio-mergeDebugResources-3 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\build\intermediates\incremental\debug\mergeDebugResources\stripped.dir
+expo.modules.docvoiceliveaudio.docvoice-live-audio-debug-4 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\build\intermediates\merged_res\debug\mergeDebugResources
+expo.modules.docvoiceliveaudio.docvoice-live-audio-debug-5 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\build\intermediates\packaged_res\debug\packageDebugResources
+expo.modules.docvoiceliveaudio.docvoice-live-audio-debug-6 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\src\debug\res
+expo.modules.docvoiceliveaudio.docvoice-live-audio-main-7 C:\Users\ADMIN\Desktop\Voice Agent\sdk\live-audio\android\src\main\res
+gradleHome-0 C:\Users\ADMIN\.gradle

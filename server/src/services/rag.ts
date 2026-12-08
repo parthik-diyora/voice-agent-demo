@@ -5,10 +5,11 @@
 // code matching) -> grounded answer in the user's language with page citations.
 import { documents, type ChatMessage, type ChatSource, type DocumentRecord, type Lang } from "../store.js";
 import { getEmbeddings, searchVectors } from "./vector.js";
-import { bm25Search, extractCodes, extractFaultNumbers, faultCodeSearch, keywordSearch, loadChunks, nextChunks } from "./chunks.js";
+import { bm25Search, extractCodes, extractFaultNumbers, faultCodeSearch, faultRows, keywordSearch, loadChunks, nextChunks } from "./chunks.js";
 import { chatModel, invokeJson } from "./llm.js";
+import { groupOf, groups } from "./groups.js";
 import { detectScriptLang, LANG_NAME, NOT_FOUND, NO_DOCS } from "./language.js";
-import { attachedManual, exactLines, isGlobalDrawing, manualRows, pageLabel, relatedLines } from "./sidecar.js";
+import { exactLines, isGlobalDrawing, manualRows, pageLabel, relatedLines } from "./sidecar.js";
 
 export interface AnswerResult {
   answer: string;
@@ -32,8 +33,10 @@ interface Rewrite {
   language: Lang;
   standalone_question: string;
   search_queries: string[];
-  /** Latest message is only a greeting / thanks / acknowledgement, with no question in it. */
+  /** Latest message is conversation (greeting, thanks, "how are you", off-topic...), not a question about the equipment. */
   smalltalk?: boolean;
+  /** A problem report with nothing specific to look up ("lift not working"): ask for the detail, not "not found". */
+  vague?: boolean;
 }
 
 function historyText(history: ChatMessage[]): string {
@@ -45,14 +48,18 @@ function historyText(history: ChatMessage[]): string {
 
 /** "INVT EC160A" style label for prompts: which manual(s) this conversation is about. */
 function manualLabel(docs: DocumentRecord[]): string {
-  return docs.map((d) => d.company || d.name).join(", ");
+  const names = docs.map((d) => d.company || d.name).join(", ");
+  const group = docs.length > 1 ? groupOf(docs[0].id) : undefined;
+  const oneCategory = group && docs.every((d) => group.manuals.some((m) => m.id === d.id));
+  return oneCategory ? `${group.name} (documents: ${names})` : names;
 }
 
 export async function rewriteQuestion(question: string, history: ChatMessage[], manual = ""): Promise<Rewrite> {
   const system = `You prepare search queries for an English technical manual (a lift / elevator controller or lift inverter manual${manual ? `: ${manual}` : ""}).${manual ? ` The user has already chosen this manual; every question is about it.` : ""}
 Given the conversation and the latest user message (which may be English, Hindi, Gujarati, romanized Hindi/Gujarati, or mixed), return JSON:
-{"language":"en"|"hi"|"gu","smalltalk":boolean,"standalone_question":string,"search_queries":[string,string,string]}
-- smalltalk: true when the latest message is ONLY a greeting, thanks, acknowledgement or goodbye and asks nothing new (e.g. "ok", "okay thanks", "got it", "theek hai", "ठीक है, धन्यवाद", "સારું, આભાર", "bye"), typos included. Then set standalone_question to the message itself and search_queries to []. Do NOT turn such a message back into the previous question. Words like "ok", "okay", "thanks", "hi", "bye" (and their typos) are not language evidence: for them use the language of the user's earlier messages, or "en" if there are none. false for anything that asks or requests something (including "ok, and what about E30?").
+{"language":"en"|"hi"|"gu","smalltalk":boolean,"vague":boolean,"standalone_question":string,"search_queries":[string,string,string]}
+- vague: true when the message (with the conversation) reports a problem but names nothing specific to look up: no fault / error code, terminal, parameter, component or concrete symptom (e.g. "lift not working", "lift kharab hai", "problem aa rahi hai", "error aa raha hai", "lift band ho gayi"). false when it names a code, part or specific symptom ("E30", "door opens late", "brake not opening", "lift stops between floors"), and false for smalltalk.
+- smalltalk: true when the latest message is conversation rather than a request for information about the lift / its equipment / the manual: a greeting, thanks, acknowledgement or goodbye (e.g. "ok", "okay thanks", "got it", "theek hai", "ठीक है, धन्यवाद", "સારું, આભાર", "bye"), "how are you", "who are you", "what can you do", a feeling or remark ("I'm tired", "kitna time lagega yaar"), praise or a complaint about the assistant, or an off-topic question (weather, cricket, news, general knowledge), typos included. Then set standalone_question to the message itself and search_queries to []. Do NOT turn such a message back into the previous question. Words like "ok", "okay", "thanks", "hi", "bye" (and their typos) are not language evidence: for them use the language of the user's earlier messages, or "en" if there are none. false for anything that asks about the lift, its faults, parameters, wiring or procedures, including follow-ups and frustrated reports ("ok, and what about E30?", "lift is not working", "that didn't fix it", "still same problem"). A message that mixes a feeling with a lift problem is NOT smalltalk ("yaar thak gaya, subah se lift kharab hai" = the lift has been faulty since morning).
 - language: the language the user is writing in. Romanized Hindi (e.g. "ye kaise kaam karta hai") => "hi". Romanized Gujarati (e.g. "aa kevi rite kaam kare che") => "gu". Plain English => "en".
 - standalone_question: the latest question translated to English and made self-contained using the conversation (resolve "it", "this", "that fault", "next step", etc.). Translate faithfully: keep every negation and the exact behaviour the user wants (e.g. "દરવાજો બંધ ન થાય અને lift ચાલુ રહે" = "the door does not close and the lift keeps running"; "ब्रेक न खुले" = "the brake does not open" — never flip or drop a negation).
 - search_queries: 3 diverse English keyword-style queries for retrieving relevant manual sections. Keep codes, terminal names, parameter / function codes and fault / alarm codes exactly (e.g. "E30", "F1-02", "S24", "L01", "OC1", "Er7"). Use the manual's likely terminology (e.g. "motor parameter auto-tuning", "fault code 42", "encoder wiring", "door open delay time", "multi-function input overload signal", "brake release delay"). For wiring questions keep wire labels and terminal block names exactly (e.g. "TB3 terminal 7 DOF level reed", "relay card terminal BR0", "brake contactor coil BR2").
@@ -65,6 +72,7 @@ Given the conversation and the latest user message (which may be English, Hindi,
     );
     if (!["en", "hi", "gu"].includes(r.language)) r.language = "en";
     r.smalltalk = r.smalltalk === true;
+    r.vague = r.vague === true && !r.smalltalk;
     if (!Array.isArray(r.search_queries) || !r.search_queries.length) r.search_queries = [r.standalone_question || question];
     return r;
   } catch {
@@ -137,8 +145,10 @@ export async function retrieve(queries: string[], codeText: string, docId?: stri
   return [...top, ...extra];
 }
 
+/** Manuals searched for a chat: every manual in the chosen one's category (all ready documents when none is chosen). */
 function readyDocs(docId?: string): DocumentRecord[] {
-  return documents.all().filter((d) => d.status === "ready" && (!docId || d.id === docId));
+  if (!docId) return documents.all().filter((d) => d.status === "ready");
+  return groupOf(docId)?.manuals ?? documents.all().filter((d) => d.status === "ready" && d.id === docId);
 }
 
 const PANEL_GENERIC = new Set("wiring diagram drawing auto door panel lift elevator manual controller inverter base the and for".split(" "));
@@ -159,11 +169,8 @@ function namedDrawing(text: string): DocumentRecord | undefined {
 /** Wiring drawings answered together with the chosen manual (all attached drawings when none is chosen). */
 function drawingsOf(docId?: string): DocumentRecord[] {
   const all = documents.all();
-  const own = all.filter((d) => {
-    if (d.status !== "ready") return false;
-    const parent = attachedManual(d, all);
-    return parent && (!docId || parent.id === docId);
-  });
+  // The drawings of the chosen manual's category (sidecar-attached ones included).
+  const own = docId ? (groupOf(docId, all)?.drawings ?? []) : groups(all).flatMap((g) => g.drawings);
   // Drawings with no manual of their own are answered in every chat, except where the chosen
   // manual has its own drawing: there an unnamed question is about that panel, and another
   // panel's wiring would contradict it. Named ("HEER panel ...") they are always used.
@@ -172,6 +179,7 @@ function drawingsOf(docId?: string): DocumentRecord[] {
 
 function answerSystemPrompt(lang: Lang, manual: string, withDrawing = false, drawingNames: string[] = []): string {
   return `You are a friendly, helpful voice and chat assistant for a lift / elevator drive manual${manual ? `: ${manual}` : ""}.
+Talk like an experienced, patient senior technician helping a colleague: natural and human, never stiff or robotic.
 Answer ONLY using the CONTEXT excerpts from ${manual ? "that manual" : "the uploaded manual"}. Never use knowledge of other brands or models.
 Each excerpt is labelled with its page number.${
     withDrawing
@@ -195,14 +203,35 @@ Rules:
 6. Users are often technicians describing a symptom or a wiring setup ("door opens late", "sensor is on terminal S24, how do I configure overload?"). The manual rarely answers such questions in one sentence: connect the relevant pieces from the context (terminal -> its function / default, the parameter that defines it and its setting values, related timing parameters, fault descriptions and countermeasures) into practical guidance. If the context only partly answers, give what is there and briefly say what the manual does not cover.
 7. Configuring an input / terminal / function: when the user wants a terminal or input point to perform a function (e.g. "full-load switch wired to S22"), find the parameter that defines that input (e.g. "F0_12 Multi-function definition of input point LINE1 (S22)"), look up its list of setting values, and tell them the exact value that selects the wanted function (e.g. "set F0_12 = 24 (Full load signal)"). What a value means comes ONLY from the parameter's definition list ("N : <function>"). Notes in wiring / terminal tables such as "(the parameter X is set to N by default)" are factory defaults: they do not tell you that N means the function, and they can disagree with the parameter table. Before writing "set X = N", find "N : ..." in the definition list and check that it is the wanted function; never recommend a value just because it is the default. If excerpts disagree on a default, trust the parameter's own table and mention the difference briefly.
 8. Wiring diagram pages list each component's terminals with the wire label on each terminal. Two terminals carrying the same wire label are connected. To trace a wire or a circuit, follow the same label from one component to the next across excerpts (e.g. brake supply: relay contact BR0 -> BR1 -> BR2 -> brake contactor coil), and name every terminal on the way (block, terminal number, label). Only state connections that the excerpts show; if a link is not shown, say so.
-9. Only if NOTHING in the context is relevant to the question, reply with exactly this sentence and nothing else: ${NOT_FOUND[lang]}
-10. Greetings / small talk / "what can you do": reply briefly and friendly in ${LANG_NAME[lang]} without citations, and invite a question about the manual.`;
+9. If the question is clear and specific but NOTHING in the context answers it, start your reply with exactly this sentence: ${NOT_FOUND[lang]} (A vague problem report such as "lift not working" or "lift kharab hai" is NOT this case: follow rule 12 and never use that sentence for it.)
+   Then guide them in the right direction in one or two short sentences, without inventing any technical fact: if the context has something closely related, name it and offer it (with its citation); if the question is too vague, ask for the one detail that would help (the fault code on the controller display, which terminal or signal, when it happens); if it may be in a different manual, suggest choosing that manual or "All manuals"; otherwise suggest the manufacturer's support or a senior technician.
+10. Greetings / small talk / "what can you do": reply briefly and friendly in ${LANG_NAME[lang]} without citations, and invite a question about the manual.
+11. Read the user's tone and experience from their message and the conversation, and adapt: frustrated, tired, worried or in a hurry (exclamation marks, "jaldi", "customer is angry", "since morning") -> stay calm, first acknowledge it in a few words of your own ("Okay, let's sort this out quickly" / "चिंता मत करो, जल्दी देखते हैं" / "ચિંતા ન કરો, ઝડપથી જોઈએ"), then go straight to the first concrete step, safety first where it matters; confused or new -> simpler words, one step at a time; expert and terse -> short and technical, skip the basics; casual -> relaxed and friendly. Never lecture, never repeat the question back.
+12. If the question is too vague to answer well (e.g. "lift not working", "error aa rahi hai"), do not guess and do not use the "couldn't find" sentence: ask one short question for the missing detail (usually the fault code shown on the display) and, if the context gives one, mention the most likely place to start.`;
 }
+
+/** Added to the system prompt in a live voice call, where the answer is heard, not read. */
+const SPOKEN_RULES = `
+
+VOICE CALL: this answer is read aloud to a technician on site, so it overrides the formatting and length rules above (including rules 3, 6 and 11): even an urgent or detailed answer stays this short.
+- Lead with the answer itself (the value, the meaning, the first step). Keep it to 1-3 short spoken sentences, about 40 words at most; the user can ask for more.
+- No lists, tables, headings, bold or other markdown. Write numbers and codes as they should be said ("E30", "set F1 to 5").
+- For a long procedure give the first two or three steps, then ask whether to continue.
+- Still put page citations like [p. 12] at the end of the sentence they support; they are shown on screen and not spoken.
+`;
 
 export async function answerQuestion(
   question: string,
   history: ChatMessage[],
-  stream: { onLang?: (lang: Lang) => void; onToken?: (text: string) => void; signal?: AbortSignal; docId?: string } = {},
+  stream: {
+    onLang?: (lang: Lang) => void;
+    onToken?: (text: string) => void;
+    signal?: AbortSignal;
+    docId?: string;
+    lang?: Lang;
+    /** The answer is read aloud in a live call: short, plain sentences. */
+    spoken?: boolean;
+  } = {},
 ): Promise<AnswerResult> {
   const { onLang, onToken, signal, docId } = stream;
   const attached = new Set(drawingsOf(docId).map((d) => d.id));
@@ -220,7 +249,8 @@ export async function answerQuestion(
   const t1 = Date.now();
   // Language is always auto-detected: native script wins; for Latin text the LLM decides
   // (English vs romanized Hindi/Gujarati).
-  const lang: Lang = detectScriptLang(question) ?? rewrite.language;
+  // A language chosen in the UI overrides detection.
+  const lang: Lang = stream.lang ?? detectScriptLang(question) ?? rewrite.language;
   onLang?.(lang);
   signal?.throwIfAborted();
 
@@ -279,15 +309,29 @@ export async function answerQuestion(
   const exactBlock = exact.length
     ? `EXACT ROWS naming the terminals / wire labels in the question (copied from the excerpts above; these rows are the authority: read terminal numbers, functions and parameters from them, never by counting positions in a list or from a neighbouring row of an excerpt):\n${exact.join("\n")}\n\n`
     : "";
+  // Fault codes: the asked fault's own table row, so a neighbouring row on another page is not read instead.
+  const faults = faultRows(extractFaultNumbers(`${question} ${rewrite.standalone_question}`), chunks.filter((c) => !c.drawing));
+  const faultBlock = faults.length
+    ? `FAULT TABLE ROWS for the fault code(s) in the question (copied from the excerpts above; these rows are the authority for what the fault means, its causes and countermeasures; every other row in the fault-table excerpts is a DIFFERENT fault). The table lists faults by number: the user's "E${faults[0].fault}", "Er${faults[0].fault}", "Err ${faults[0].fault}", "error ${faults[0].fault}" or "fault ${faults[0].fault}" all mean fault ${faults[0].fault} below, so answer from it:\n${faults.map((f) => `[Page ${f.page}] Fault ${f.fault}: ${f.row}`).join("\n")}\n\n`
+    : "";
 
   const messages = [
-    { role: "system", content: answerSystemPrompt(lang, focus ? `${focus.company} (wiring drawing only)` : manual, drawingMode, drawingNames) },
+    { role: "system", content: answerSystemPrompt(lang, focus ? `${focus.company} (wiring drawing only)` : manual, drawingMode, drawingNames) + (stream.spoken ? SPOKEN_RULES : "") },
     ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
     {
       role: "user",
       content: rewrite.smalltalk
-        ? `The user just said: "${question}"\nThis is only a greeting / thanks / acknowledgement, not a question. Reply ONLY in ${LANG_NAME[lang]} (even if earlier messages were in another language) with one or two short, warm sentences that fit what they said, and offer further help with the manual. Use everyday spoken phrasing, not a literal translation of English idioms. Style examples: English "You're welcome! Let me know if you have any other questions about the manual." / Hindi "कोई बात नहीं! मैनुअल के बारे में और कुछ पूछना हो तो बताइए।" / Gujarati "કોઈ વાંધો નહીં! મેન્યુઅલ વિશે બીજું કંઈ પૂછવું હોય તો જણાવજો." Do NOT repeat or summarise your previous answer, and do not add citations.`
-        : `CONTEXT:\n${context}\n\n${exactBlock}QUESTION (${LANG_NAME[lang]} answer required): ${question}\n(Approximate English translation: ${rewrite.standalone_question} — if it conflicts with the original question, follow the original.)`,
+        ? `The user just said: "${question}"\nThis is conversation, not a question about the manual. Reply ONLY in ${LANG_NAME[lang]} (even if earlier messages were in another language), like a friendly, experienced colleague on the phone, in one or two short sentences:
+- Respond to what they actually said and match their tone: warm to a greeting, brief to "ok" / "thanks", calm and understanding if they sound tired or frustrated, light if they joke.
+- "Who are you" / "what can you do": say you help with ${manual || "the lift manual"}: fault codes, parameters, wiring and step-by-step procedures, in English, Hindi or Gujarati, by voice or text, and give one short example question.
+- Off-topic (weather, cricket, news, general knowledge...): do not answer it; say kindly that you can only help with the lift manual, and invite a question.
+- Otherwise offer further help with the manual.
+Use everyday spoken phrasing, not a literal translation of English idioms. Style examples: English "You're welcome! Let me know if you have any other questions about the manual." / Hindi "कोई बात नहीं! मैनुअल के बारे में और कुछ पूछना हो तो बताइए।" / Gujarati "કોઈ વાંધો નહીં! મેન્યુઅલ વિશે બીજું કંઈ પૂછવું હોય તો જણાવજો." Do NOT repeat or summarise your previous answer, and do not add citations.`
+        : `CONTEXT:\n${context}\n\n${exactBlock}${faultBlock}QUESTION (${LANG_NAME[lang]} answer required): ${question}\n(Approximate English translation: ${rewrite.standalone_question} — if it conflicts with the original question, follow the original.)${
+            rewrite.vague
+              ? `\nNOTE: this is a vague problem report with nothing specific to look up. Follow rule 12: acknowledge their situation in a few words if they sound stressed, then ask the one detail you need (usually the fault code on the controller display). Do NOT say that you couldn't find the information.`
+              : ""
+          }${stream.spoken ? `\nVOICE CALL: answer in 1-3 short spoken sentences, at most 40 words in total, no list. Give the meaning or the first step; the user will ask for more.` : ""}`,
     },
   ];
 
@@ -317,7 +361,8 @@ export async function answerQuestion(
   };
 
   let sources: ChatSource[] = [];
-  if (found && cited.p.size + cited.d.size) {
+  // Cited pages count even when not found: rule 9 may point to a related section.
+  if (cited.p.size + cited.d.size) {
     // One source per cited page, with the best-matching snippet for that page.
     const seen = new Set<string>();
     for (const c of chunks) {

@@ -12,7 +12,7 @@ import { timeAgo } from "@/lib/utils";
 export default function History() {
   const [items, setItems] = useState<ConversationSummary[] | null>(null);
   const { conversationId, setConversation, documents } = useApp();
-  const companyOf = (docId?: string) => documents.find((d) => d.id === docId)?.company;
+  const companyOf = (docId?: string) => ((d) => d?.category || d?.company)(documents.find((d) => d.id === docId));
   const nav = useNavigate();
 
   const load = () => api.conversations().then(setItems).catch(() => setItems([]));

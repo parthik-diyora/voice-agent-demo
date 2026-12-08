@@ -8,7 +8,8 @@ import { defaultCompany, documents, type DocumentRecord } from "../store.js";
 import { ingestDocument } from "../services/ingest.js";
 import { deleteNamespace } from "../services/vector.js";
 import { deleteChunks } from "../services/chunks.js";
-import { attachedManual, isGlobalDrawing } from "../services/sidecar.js";
+import { isGlobalDrawing } from "../services/sidecar.js";
+import { groups, isDrawingDoc } from "../services/groups.js";
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -25,11 +26,19 @@ const upload = multer({
 
 export const documentsRouter = Router();
 
-// `attachedTo`: this document is a drawing answered together with that manual ("*" = with
-// every manual), so the assistant does not offer it as a manual of its own.
+// `category`: the main category the document is answered in. `attachedTo`: this document is
+// answered together with that category's main manual ("*" = with every manual), so the
+// assistant does not offer it as a choice of its own. `drawing`: a panel drawing.
 documentsRouter.get("/", (_req, res) => {
   const all = documents.all();
-  res.json(all.map((d) => ({ ...d, attachedTo: isGlobalDrawing(d) ? "*" : attachedManual(d, all)?.id })));
+  const gs = groups(all);
+  res.json(
+    all.map((d) => {
+      const g = gs.find((g) => g.manuals.includes(d) || g.drawings.includes(d));
+      const attachedTo = isGlobalDrawing(d) ? "*" : g && g.primary.id !== d.id ? g.primary.id : undefined;
+      return { ...d, category: g?.name ?? d.category, attachedTo, drawing: isDrawingDoc(d, all) };
+    }),
+  );
 });
 
 documentsRouter.get("/:id", (req, res) => {
@@ -83,11 +92,15 @@ documentsRouter.post("/:id/reindex", (req, res) => {
   void ingestDocument(d, path.join(config.uploadDir, d.fileName));
 });
 
-/** Rename the company / product label of a manual. */
+/** Rename the company / product label of a manual, and / or move it to another category. */
 documentsRouter.patch("/:id", (req, res) => {
   const company = String(req.body?.company || "").trim().slice(0, 60);
-  if (!company) return res.status(400).json({ error: "company is required" });
-  const d = documents.patch(req.params.id, { company, companyManual: true });
+  const category = String(req.body?.category || "").trim().slice(0, 60);
+  if (!company && !category) return res.status(400).json({ error: "company or category is required" });
+  const d = documents.patch(req.params.id, {
+    ...(company ? { company, companyManual: true } : {}),
+    ...(category ? { category, categoryManual: true } : {}),
+  });
   d ? res.json(d) : res.status(404).json({ error: "Not found" });
 });
 

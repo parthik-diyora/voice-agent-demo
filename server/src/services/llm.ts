@@ -7,6 +7,9 @@ export function chatModel(temperature = 0.2): ChatOpenAI {
     model: config.chatModel,
     temperature,
     configuration: { baseURL: config.openaiBaseURL },
+    // OpenRouter: send each request to the provider answering fastest right now. Measured
+    // first token ~0.8 s instead of ~1.1 s; a question makes two calls (rewrite + answer).
+    ...(config.provider === "openrouter" ? { modelKwargs: { provider: { sort: "latency" } } } : {}),
   });
 }
 

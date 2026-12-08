@@ -158,7 +158,7 @@ export function useSpeechInput(opts: {
     setHearing(false);
   };
 
-  const start = useCallback(async (lang: Lang) => {
+  const start = useCallback(async (lang: Lang, fixed = false) => {
     if (state !== "idle") return;
     setInterim("");
     setHearing(false);
@@ -189,7 +189,7 @@ export function useSpeechInput(opts: {
           }
           setState("transcribing");
           try {
-            const { text, lang: heard } = await api.stt(new Blob(chunks, { type: rec.mimeType }));
+            const { text, lang: heard } = await api.stt(new Blob(chunks, { type: rec.mimeType }), fixed ? lang : undefined);
             setState("idle");
             if (text?.trim()) optsRef.current.onFinal(text.trim(), (heard as Lang) || undefined);
             else optsRef.current.onError?.("I didn't catch that. Please try again.");
