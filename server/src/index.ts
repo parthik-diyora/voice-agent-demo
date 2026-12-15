@@ -10,6 +10,7 @@ import { documentsRouter } from "./routes/documents.js";
 import { chatRouter, conversationsRouter, stats } from "./routes/chat.js";
 import { voiceRouter } from "./routes/voice.js";
 import { v1Router } from "./routes/v1.js";
+import { phoneRouter } from "./routes/phone.js";
 import { attachLive } from "./live/index.js";
 import { usingRandomSecret } from "./auth/tokens.js";
 import { getIndex, warmUp } from "./services/vector.js";
@@ -32,6 +33,8 @@ else if (!config.isProd) app.use(cors());
 // Mobile SDK API: its own token login, so it sits before the web app's BASIC_AUTH check.
 // Native apps send no Origin header, so CORS does not apply to them.
 app.use("/api/v1", v1Router);
+// Phone agent (Sarvam) asks questions here with its own key (PHONE_API_KEY), so also before BASIC_AUTH.
+app.use("/api/phone", express.json({ limit: "100kb" }), phoneRouter);
 
 // The Android app for the team to install: put docvoice.apk in server/downloads (DOWNLOAD_DIR).
 // Public like the app itself; signing in to the app still needs the team password.
